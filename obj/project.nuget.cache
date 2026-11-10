@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "E+OfmYRjS94=",
+  "success": true,
+  "projectFilePath": "/home/victo/EIT_RAG/EIT_RAG.csproj",
+  "expectedPackageFiles": [
+    "/home/victo/.nuget/packages/pdfpig/0.1.16/pdfpig.0.1.16.nupkg.sha512"
+  ],
+  "logs": []
+}
