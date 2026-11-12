@@ -198,6 +198,15 @@ internal class ChunkIndexer
         return new IndexStats(inserted, updated, skipped, deleted);
     }
 
+    /// <summary>Counts stored chunks that still need an embedding.</summary>
+    public int CountPendingEmbeddings()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM chunks WHERE embedding IS NULL;";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
     /// <summary>Quick existence check for a single chunk.</summary>
     public bool ChunkExists(string pdfId, string chunkId)
     {

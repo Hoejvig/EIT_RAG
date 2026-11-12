@@ -4,30 +4,56 @@
 //   (replace Program.cs with this file)
 //
 // Usage:
-//   dotnet run -- <pdfFolderOrFile> <output.json> [chunkSize=1000] [overlap=100]
+//   dotnet run -- <pdfFolderOrFile> <output.json> [chunkSize=1000] [overlap=100] [dbPath]
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
-if (args.Length < 2)
+const string usage = "Usage: dotnet run -- <pdfFolderOrFile> <output.json> [chunkSize=1000] [overlap=100] [dbPath]";
+
+if (args.Length < 2 || args.Length > 5)
 {
-    Console.WriteLine("Usage: ProcessPdf <pdfFolderOrFile> <output.json> [chunkSize=1000] [overlap=100]");
+    Console.Error.WriteLine(usage);
     return 1;
+}
+
+
+foreach(var arg in args)
+{
+  Console.WriteLine($"Arg: {arg}");
 }
 
 string input = args[0];
 string outputPath = args[1];
-int chunkSize = args.Length > 2 ? int.Parse(args[2]) : 1000;
-int overlap = args.Length > 3 ? int.Parse(args[3]) : 100;
+int chunkSize = 1000;
+int overlap = 100;
+if (args.Length > 2 && !int.TryParse(args[2], out chunkSize))
+{
+    Console.Error.WriteLine($"Invalid chunkSize '{args[2]}': expected an integer as the third argument.");
+    Console.Error.WriteLine(usage);
+    return 1;
+}
+if (args.Length > 3 && !int.TryParse(args[3], out overlap))
+{
+    Console.Error.WriteLine($"Invalid overlap '{args[3]}': expected an integer as the fourth argument.");
+    Console.Error.WriteLine(usage);
+    return 1;
+}
 string? dbPath = args.Length > 4 ? args[4] : null;
+Console.WriteLine($"Input: {input}, Output: {outputPath}, chunkSize: {chunkSize}, overlap: {overlap}, dbPath: {dbPath ?? "(none)"}");
 
 
 
-if (chunkSize <= 0) throw new ArgumentException("chunkSize must be > 0");
-if (overlap < 0 || overlap >= chunkSize) throw new ArgumentException("overlap must be >= 0 and < chunkSize");
+if (chunkSize <= 0 || overlap < 0 || overlap >= chunkSize)
+{
+    Console.Error.WriteLine("chunkSize must be > 0; overlap must be >= 0 and < chunkSize.");
+    Console.Error.WriteLine(usage);
+    return 1;
+}
 
 IEnumerable<string> pdfFiles =
     File.Exists(input) ? new[] { input }
@@ -59,9 +85,16 @@ foreach (var path in pdfFiles.OrderBy(p => p))
 File.WriteAllText(outputPath, JsonOutput.Serialize(results), new UTF8Encoding(false));
 if (dbPath is not null)
 {
-    var stats = new ChunkIndexer(dbPath).Index(results);
+    var indexer = new ChunkIndexer(dbPath);
+    var stats = indexer.Index(results);
     Console.WriteLine($"DB: {stats.Inserted} inserted, {stats.Updated} updated, " +
-                      $"{stats.Skipped} skipped, {stats.Deleted} deleted");
+                      $"{stats.Skipped} unchanged (already indexed), {stats.Deleted} deleted");
+    int pendingEmbeddings = indexer.CountPendingEmbeddings();
+    if (pendingEmbeddings > 0)
+    {
+        Console.WriteLine($"DB: {pendingEmbeddings} chunk(s) need embeddings. PDF indexing does not generate embeddings.");
+        Console.WriteLine($"Next: python embed_chunks.py \"{dbPath}\"");
+    }
 }
 Console.WriteLine($"Wrote {results.Count} document(s) to {outputPath}");
 return 0;
