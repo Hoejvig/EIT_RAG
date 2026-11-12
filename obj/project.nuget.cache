@@ -1,10 +1,17 @@
 {
   "version": 2,
-  "dgSpecHash": "E+OfmYRjS94=",
+  "dgSpecHash": "xDwT1DHH+sY=",
   "success": true,
   "projectFilePath": "/home/victo/EIT_RAG/EIT_RAG.csproj",
   "expectedPackageFiles": [
-    "/home/victo/.nuget/packages/pdfpig/0.1.16/pdfpig.0.1.16.nupkg.sha512"
+    "/home/victo/.nuget/packages/microsoft.data.sqlite/11.0.0/microsoft.data.sqlite.11.0.0.nupkg.sha512",
+    "/home/victo/.nuget/packages/microsoft.data.sqlite.core/11.0.0/microsoft.data.sqlite.core.11.0.0.nupkg.sha512",
+    "/home/victo/.nuget/packages/pdfpig/0.1.16/pdfpig.0.1.16.nupkg.sha512",
+    "/home/victo/.nuget/packages/sqlite/3.53.4/sqlite.3.53.4.nupkg.sha512",
+    "/home/victo/.nuget/packages/sqlitepclraw.bundle_e_sqlite3/3.0.5/sqlitepclraw.bundle_e_sqlite3.3.0.5.nupkg.sha512",
+    "/home/victo/.nuget/packages/sqlitepclraw.config.e_sqlite3/3.0.5/sqlitepclraw.config.e_sqlite3.3.0.5.nupkg.sha512",
+    "/home/victo/.nuget/packages/sqlitepclraw.core/3.0.5/sqlitepclraw.core.3.0.5.nupkg.sha512",
+    "/home/victo/.nuget/packages/sqlitepclraw.provider.e_sqlite3/3.0.5/sqlitepclraw.provider.e_sqlite3.3.0.5.nupkg.sha512"
   ],
   "logs": []
 }
