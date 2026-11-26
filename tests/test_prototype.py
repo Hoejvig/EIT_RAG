@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from prototype import agent, server, store
+from prototype import agent, server, store, workplace
 from prototype.ollama import ModelError, Ollama
 
 
@@ -42,6 +42,12 @@ class ScriptedOllama:
             intent = "question"
             if "create a maintenance ticket" in request:
                 intent = "create_ticket"
+            elif "schedule a maintenance inspection" in request:
+                intent = "schedule_inspection"
+            elif "record a quality hold" in request:
+                intent = "place_quality_hold"
+            elif "workplace status" in request:
+                intent = "machine_status"
             elif "find tickets" in request:
                 intent = "find_tickets"
             return {"intent": intent, "team": "Maintenance", "asset": "MX-240-A",
@@ -92,8 +98,8 @@ class PrototypeTest(unittest.TestCase):
         store.index_document(procedure["id"], self.models)
         patch.dict(server.MODEL_STATE, {"ready": True}).start()
 
-    def run_case(self, question):
-        return agent.execute_request(agent.new_run("operator", question), self.models)
+    def run_case(self, question, mode="demo"):
+        return agent.execute_request(agent.new_run("operator", question, mode), self.models)
 
     def login(self, username):
         status, _, headers = request("POST", "/api/login",
@@ -137,7 +143,7 @@ class PrototypeTest(unittest.TestCase):
 
     def test_approval_requires_assigned_role_and_executes_once(self):
         run = self.run_case("Create a maintenance ticket for MX-240-A. Verify the coolant flow field.")
-        route = f"/api/runs/{run['id']}/review"
+        route = f"/api/demo/runs/{run['id']}/review"
         decision = {"approved": True, "note": "Confirmed asset and ticket details."}
         operator, quality, maintenance = (self.login(name) for name in ("operator", "quality", "maintenance"))
         self.assertEqual(request("POST", route, decision, operator)[0], 403)
@@ -164,7 +170,7 @@ class PrototypeTest(unittest.TestCase):
         status, config, _ = request("POST", "/api/admin/policy", policy, admin)
         self.assertEqual(status, 200)
         self.assertTrue(config["policy"]["tools"]["create_ticket"]["approval"])
-        self.assertEqual(request("GET", f"/api/runs/{run['id']}", token=operator)[0], 404)
+        self.assertEqual(request("GET", f"/api/demo/runs/{run['id']}", token=operator)[0], 404)
         self.assertEqual(self.run_case("Which filter was installed on MX-240-A?")["sources"], [])
         self.assertEqual(request("POST", "/api/logout", token=admin, application=False)[0], 403)
 
@@ -174,7 +180,7 @@ class PrototypeTest(unittest.TestCase):
         _, config, _ = request("GET", "/api/admin/policy", token=admin)
         config["policy"]["tools"]["create_ticket"]["enabled"] = False
         self.assertEqual(request("POST", "/api/admin/policy", config["policy"], admin)[0], 200)
-        route = f"/api/runs/{run['id']}/review"
+        route = f"/api/demo/runs/{run['id']}/review"
         self.assertEqual(request("POST", route, {"approved": True, "note": "Approved"}, admin)[0], 409)
         status, rejected, _ = request("POST", route, {"approved": False, "note": "Tool disabled"}, admin)
         self.assertEqual((status, rejected["status"]), (200, "rejected"))
@@ -191,6 +197,68 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(detail["document"]["status"], "ready")
         self.assertEqual([row["location"] for row in detail["chunks"]], ["Record 1", "Record 2"])
         self.assertIn("[blank]", detail["chunks"][0]["text"])
+
+    def test_study_requests_and_history_are_isolated(self):
+        doc = store.enqueue("study.csv", "Dataset", "Engineer", b"asset,part\nMX-240-A,FR-22B\n")
+        store.index_document(doc["id"], self.models)
+        with store.database() as db:
+            config = store.settings(db)
+            config["collections"]["Engineer"] = ["operator"]
+            db.execute("INSERT INTO settings VALUES('policy',?)", (store.encode(config),))
+        study = self.run_case("Which filter was installed on MX-240-A?", "study")
+        demo = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual({source["collection"] for source in study["sources"]}, {"Engineer"})
+        self.assertEqual({source["collection"] for source in demo["sources"]}, {store.DEMO_COLLECTION})
+        self.assertEqual(self.run_case("Show the workplace status of MX-240-A.", "study")["status"], "blocked")
+        operator = self.login("operator")
+        self.assertEqual(request("GET", f"/api/runs/{demo['id']}", token=operator)[0], 404)
+        self.assertEqual(request("GET", f"/api/demo/runs/{study['id']}", token=operator)[0], 404)
+        _, demo_runs, _ = request("GET", "/api/demo/runs", token=operator)
+        self.assertEqual([run["id"] for run in demo_runs], [demo["id"]])
+        self.assertEqual(request("GET", "/api/demo/workplace")[0], 401)
+
+    def test_workplace_changes_only_after_review(self):
+        run = self.run_case("Schedule a maintenance inspection for MX-240-A. Check the coolant field.")
+        maintenance, quality = self.login("maintenance"), self.login("quality")
+        route = f"/api/demo/runs/{run['id']}/review"
+        self.assertEqual((run["status"], run["team"]), ("review", "Maintenance"))
+        with store.database() as db:
+            self.assertEqual(workplace.snapshot(db, "MX-240-A")["machines"][0]["inspection"], "Awaiting inspection")
+        note = {"approved": True, "note": "Please include the flow record."}
+        self.assertEqual(request("POST", route, note, quality)[0], 404)
+        self.assertEqual(request("POST", route, note, maintenance)[0], 200)
+        self.assertEqual(request("POST", route, note, maintenance)[0], 409)
+        _, board, _ = request("GET", "/api/demo/workplace", token=maintenance)
+        self.assertEqual(board["machines"][0]["inspection"], "Scheduled")
+        self.assertEqual([entry["run"] for entry in board["activity"]], [run["id"]])
+        status = self.run_case("Show the workplace status of MX-240-A.")
+        self.assertEqual(status["machine_records"][0]["inspection"], "Scheduled")
+        hold = self.run_case("Record a quality hold for MX-240-A because the reading was blank.")
+        self.assertEqual((hold["status"], hold["team"]), ("review", "Quality"))
+        self.assertEqual(request("POST", f"/api/demo/runs/{hold['id']}/review", note, quality)[0], 200)
+        _, board, _ = request("GET", "/api/demo/workplace", token=quality)
+        self.assertEqual(board["machines"][0]["quality"], "On hold")
+        self.assertEqual(board["machines"][0]["state"], "Stopped")
+
+    def test_live_progress_persists_without_waiting_for_the_model(self):
+        run = agent.new_run("operator", "Which filter was installed on MX-240-A?")
+        operator = self.login("operator")
+        path = f"/api/runs/{run['id']}"
+        _, queued, _ = request("GET", path, token=operator)
+        self.assertEqual(queued["progress"]["stage"], "queued")
+        original = self.models.chat
+
+        def inspect(system, state, schema):
+            _, live, _ = request("GET", path, token=operator)
+            self.assertEqual(live["progress"]["stage"], "intent")
+            self.assertEqual(live["status"], "running")
+            self.assertNotIn("events", live)
+            return original(system, state, schema)
+
+        with patch.object(self.models, "chat", side_effect=inspect):
+            agent.execute_request(run, self.models)
+        _, finished, _ = request("GET", path, token=operator)
+        self.assertNotIn("progress", finished)
 
     def test_ollama_wire_shapes(self):
         ollama = Ollama()

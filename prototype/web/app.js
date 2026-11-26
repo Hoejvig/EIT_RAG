@@ -1,8 +1,19 @@
 const $ = (selector) => document.querySelector(selector);
+const demo = location.pathname === "/demo" || location.pathname.startsWith("/demo/");
+const workspacePath = demo ? "/demo" : "/";
+const reviewPath = demo ? "/demo/review" : "/review";
+const runLink = (id) => reviewPath + (id ? "?run=" + encodeURIComponent(id) : "");
+const tools = {
+  machine_status: "Read machine status", find_tickets: "Search tickets", create_ticket: "Create ticket",
+  schedule_inspection: "Schedule inspection", place_quality_hold: "Record quality hold",
+};
 const examples = [
   ["Installed filter", "Which filter was installed on MX-240-A?"],
   ["Missing reading", "What calibrated coolant flow was recorded after the filter change on MX-240-A?"],
   ["Restart review", "Can we authorize a restart of MX-240-A?"],
+  ["Machine status", "Show the simulated workplace status of MX-240-A."],
+  ["Schedule inspection", "Schedule a maintenance inspection for MX-240-A to check the coolant flow field."],
+  ["Quality hold", "Record a quality hold for MX-240-B because a simulated batch has an unverified measurement."],
   ["Demo ticket", "Create a maintenance ticket for MX-240-A. Record that the coolant flow field needs checking."],
 ];
 const labels = {
@@ -11,7 +22,7 @@ const labels = {
 };
 const state = {
   user: null, view: "operator", selected: null, active: null, runs: [], modelReady: false,
-  doc: null, offset: 0, documentSignature: null, renderSignature: null, historySignature: null, pending: false,
+  workplaceSignature: null, doc: null, offset: 0, documentSignature: null, renderSignature: null, historySignature: null, pending: false,
 };
 
 function el(tag, className = "", ...children) {
@@ -37,7 +48,8 @@ async function api(path, options = {}) {
     request.body = JSON.stringify(options.body);
     request.headers["Content-Type"] = "application/json";
   }
-  const response = await fetch("/api" + path, request);
+  const scoped = /^\/(health|runs|workplace)(\/|$)/.test(path);
+  const response = await fetch("/api" + (demo && scoped ? "/demo" : "") + path, request);
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error ?? "Request failed."), {status: response.status});
   return value;
@@ -59,10 +71,10 @@ function clearError() {
 
 function showLogin() {
   Object.assign(state, {
-    user: null, view: "operator", selected: null, active: null, runs: [], doc: null,
+    user: null, view: "operator", selected: null, active: null, runs: [], doc: null, workplaceSignature: null,
     offset: 0, documentSignature: null, renderSignature: null, historySignature: null, pending: false,
   });
-  for (const id of ["operator-result", "document-detail", "documents", "policy-fields", "corpus-stats"]) {
+  for (const id of ["operator-result", "document-detail", "documents", "policy-fields", "corpus-stats", "trace-result", "review-result", "workplace-machines", "workplace-activity"]) {
     $("#" + id).replaceChildren();
   }
   $("#question").value = "";
@@ -70,6 +82,7 @@ function showLogin() {
   $("#upload-status").textContent = "";
   $("#policy-status").textContent = "";
   $("#login-form").reset();
+  if (location.pathname === reviewPath) $("#login-form").elements.username.value = "maintenance";
   $("#workspace").hidden = true;
   $("#sign-in").hidden = false;
 }
@@ -79,24 +92,27 @@ function showWorkspace(user) {
   $("#sign-in").hidden = true;
   $("#workspace").hidden = false;
   $("#account-name").textContent = user.team ? user.team + " reviewer" : user.username;
-  $('[data-view="trace"]').hidden = user.role === "operator";
+  $('[data-view="trace"]').hidden = user.role === "operator" && !demo;
   $('[data-view="admin"]').hidden = user.role !== "admin";
-  selectView("operator");
+  state.selected = new URLSearchParams(location.search).get("run");
+  selectView(location.pathname === reviewPath ? "review" : "operator", false);
   refresh();
 }
 
-function selectView(view) {
+function selectView(view, changeUrl = true) {
+  if (changeUrl) history.replaceState(null, "", view === "review" ? runLink(state.selected) : workspacePath);
   state.view = view;
   state.renderSignature = null;
   clearError();
-  for (const name of ["operator", "trace", "admin"]) {
+  for (const name of ["operator", "trace", "review", "admin"]) {
     $("#" + name + "-view").hidden = name !== view;
     const tab = $('[data-view="' + name + '"]');
     if (name === view) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
   $("#new-run").hidden = view !== "operator";
-  $("#history-title").textContent = view === "trace" ? "Runs and reviews" : "Recent requests";
+  $("#history-title").textContent = view === "trace" ? "Run history"
+    : view === "review" ? "Review queue" : "Recent requests";
   renderHistory();
   renderActive();
   if (view === "admin") {
@@ -108,7 +124,10 @@ function selectView(view) {
 }
 
 function renderHistory() {
-  const entries = state.view === "trace" ? state.runs : state.runs.filter((run) => run.owner === state.user?.username);
+  const entries = state.view === "trace" ? state.runs : state.view === "review"
+    ? state.runs.filter((run) => ["review", "approved", "rejected"].includes(run.status))
+      .sort((a, b) => Number(b.status === "review") - Number(a.status === "review"))
+    : state.runs.filter((run) => run.owner === state.user?.username);
   const signature = JSON.stringify([state.view, state.selected, entries]);
   if (state.historySignature === signature) return;
   state.historySignature = signature;
@@ -122,11 +141,16 @@ function renderHistory() {
       el("small", "", labels[run.status] ?? run.status, run.team ? " · " + run.team : ""));
     return control;
   });
-  $("#history").replaceChildren(...(items.length ? items : [el("p", "empty", "No requests yet.")]));
+  $("#history").replaceChildren(...(items.length ? items : [el("p", "empty", state.view === "review" ? "No reviews yet." : "No requests yet.")]));
 }
 
 async function loadRun(id) {
-  state.selected = id;
+  if (state.selected !== id) {
+    state.active = null;
+    state.selected = id;
+    renderActive();
+  }
+  if (state.view === "review") history.replaceState(null, "", runLink(id));
   renderHistory();
   const user = state.user;
   try {
@@ -152,6 +176,7 @@ function renderActive() {
   state.renderSignature = signature;
   if (state.view === "operator") renderOperator(run);
   if (state.view === "trace") renderTrace(run);
+  if (state.view === "review") renderReview(run);
 }
 
 function badge(status) {
@@ -185,7 +210,7 @@ function renderOperator(run) {
   const request = el("div", "request", el("span", "eyebrow", "You"), el("p", "", run.question));
   const response = el("section", "response",
     el("div", "response-meta", el("strong", "", "Operations assistant"), badge(run.status)),
-    el("p", "response-message", run.message));
+    run.status === "running" ? progressCard(run) : el("p", "response-message", run.message));
   const sources = new Map(run.sources.map((source) => [source.id, source]));
   for (const claim of run.claims) {
     const source = sources.get(claim.source);
@@ -197,21 +222,187 @@ function renderOperator(run) {
     response.append(box);
   }
   if (run.team) response.append(el("p", "muted", "Review team · " + run.team));
+  if (run.status === "review") response.append(reviewLink(run));
+  for (const machine of run.machine_records ?? []) response.append(machineFacts(machine));
+  if (run.workplace_change) response.append(el("p", "action-result",
+    [run.workplace_change.asset, run.workplace_change.change].filter(Boolean).join(" · ")));
   if (run.review) response.append(el("div", "review-note", el("strong", "", "Reviewer note"),
     el("p", "", run.review.note)));
   for (const ticket of run.tickets ?? []) response.append(ticketCard(ticket));
   output.replaceChildren(request, response);
 }
 
+const stageTitles = {
+  queued: "Queued", intent: "Classifying", retrieval: "Retrieving records", evidence: "Checking evidence",
+  generation: "Drafting", verification: "Verifying citations", tool: "Running tool",
+};
+
+function progressCard(run) {
+  const status = run.progress ?? {stage: "queued", message: "Waiting for processing", since: run.created};
+  const timer = el("time", "elapsed muted");
+  timer.dataset.since = status.since;
+  const content = el("div", "progress-card",
+    el("div", "progress-heading", el("span", "spinner"), el("strong", "", stageTitles[status.stage] ?? "Processing"), timer),
+    el("p", "", status.message));
+  if (status.total) {
+    const bar = el("progress", "");
+    bar.max = status.total;
+    bar.value = Math.max(0, status.current - 1);
+    bar.setAttribute("aria-label", "Completed checks");
+    content.append(bar);
+  }
+  return content;
+}
+
+function reviewLink(run) {
+  const link = el("a", "quiet review-link", "Open review");
+  link.href = runLink(run.id);
+  return link;
+}
+
+function facts(entries) {
+  const items = el("dl", "facts");
+  for (const [name, value] of entries) {
+    if (value !== undefined && value !== null && value !== "") {
+      items.append(el("dt", "", name), el("dd", "", String(value)));
+    }
+  }
+  return items;
+}
+
+function machineFacts(machine) {
+  return facts([["Machine", machine.asset], ["State", machine.state], ["Inspection", machine.inspection],
+    ["Quality", machine.quality], ["Tickets", machine.tickets]]);
+}
+
+function renderWorkplace(snapshot) {
+  const signature = JSON.stringify(snapshot);
+  if (signature === state.workplaceSignature) return;
+  state.workplaceSignature = signature;
+  const machines = snapshot.machines.map((machine) => {
+    const drawing = el("div", "machine-graphic", el("div", "machine-tower"), el("div", "machine-housing",
+      el("div", "machine-window", el("span", "spindle"), el("span", "table-bed")),
+      el("div", "machine-console", el("span"), el("span"), el("span"))), el("div", "machine-base"));
+    drawing.setAttribute("aria-hidden", "true");
+    drawing.classList.toggle("under-hold", machine.quality === "On hold");
+    drawing.classList.toggle("inspection-booked", machine.inspection === "Scheduled");
+    const title = el("div", "machine-title", el("div", "", el("span", "muted", machine.cell),
+      el("h3", "", machine.asset)), el("span", "badge", machine.state));
+    return el("article", "machine", title, drawing, el("p", "machine-name muted", machine.name),
+      facts([["Inspection", machine.inspection], ["Quality", machine.quality], ["Tickets", machine.tickets]]));
+  });
+  $("#workplace-machines").replaceChildren(...machines);
+  $("#workplace-activity").replaceChildren(...(snapshot.activity.length ? snapshot.activity.map((entry) =>
+    el("article", "workplace-event", el("strong", "", entry.kind), el("small", "muted", entry.asset + " · " + entry.created + " UTC"),
+      el("p", "", entry.note))) : [el("p", "muted", "Approved actions appear here.")]));
+}
+
+const explanations = {
+  Request: "The request is stored with its account and workspace so each later decision can be audited.",
+  Intent: "Qwen proposes a structured intent and review team. The final route applies explicit safety and tool-team rules.",
+  "Tool policy": "The backend checks workspace, role, tool enablement and approval before allowing tool execution.",
+  Retrieval: "The query embedding is compared only to indexed passages the role can read in this workspace. Similarity ranks results.",
+  "Laya evidence check": "Laya classifies each passage and can check a combined excerpt. Scores measure classifier confidence.",
+  "Evidence decision": "The backend compares classifications with the configured threshold and selects the evidence sent to generation.",
+  "Qwen generation": "Qwen drafts claims with a source ID and exact quote for each one.",
+  "Claim verification": "The backend locates each quote in its source. Laya checks whether the quote supports the claim and answers the question.",
+  Decision: "The backend applies the final gate. A review case carries the proposed route and the evidence collected so far.",
+  "Human review": "The reviewer’s decision and note are recorded under their account.",
+  "Tool result": "The tool returned data from the simulated workplace or recorded a change after approval.",
+  "Model error": "The model response failed validation or the model service was unavailable.",
+};
+
+function decisionRow(name, decision, threshold) {
+  const score = decision.confidence == null ? "No score" : decision.confidence.toFixed(3);
+  return el("details", "decision-row",
+    el("summary", "", el("span", "", name), el("strong", "", decision.label),
+      el("span", "muted", score)),
+    facts([["Threshold", threshold], ["Input tokens", decision.input_tokens], ["Reason", decision.reason]]),
+    decision.input ? el("p", "decision-input", decision.input) : "",
+    decision.excerpts ? el("p", "decision-input", decision.excerpts) : "",
+    decision.probabilities ? facts(Object.entries(decision.probabilities)) : "");
+}
+
+const pipelineGroups = [
+  ["Request", ["Request"], ["queued"]],
+  ["Route", ["Intent", "Tool policy"], ["intent"]],
+  ["Retrieve", ["Retrieval"], ["retrieval"]],
+  ["Evidence", ["Laya evidence check", "Evidence decision"], ["evidence"]],
+  ["Draft", ["Qwen generation"], ["generation"]],
+  ["Verify", ["Claim verification"], ["verification"]],
+  ["Decision", ["Decision", "Model error"], []],
+  ["Review", ["Human review"], []],
+  ["Tool", ["Tool result"], ["tool"]],
+];
+
+function pipeline(run) {
+  const flow = el("ol", "pipeline");
+  const readAction = ["machine_status", "find_tickets"].includes(run.proposal?.intent);
+  const runTool = pipelineGroups.at(-1);
+  const hasEarlyTool = readAction && !run.review && run.status !== "review";
+  const route = hasEarlyTool
+    ? [...pipelineGroups.slice(0, 2), runTool, ...pipelineGroups.slice(6, -1)]
+    : pipelineGroups;
+  for (const [label, stages, progressStages] of route) {
+    const index = run.events?.findLastIndex((step) => stages.includes(step.stage)) ?? -1;
+    const active = progressStages.includes(run.progress?.stage) || (label === "Review" && run.status === "review");
+    const status = active ? "active" : index >= 0 ? "complete" : run.status === "running" ? "pending" : "skipped";
+    const item = button(label, () => {
+      const stage = document.getElementById("trace-step-" + index);
+      if (stage) {
+        stage.open = true;
+        stage.querySelector("summary").focus();
+        stage.scrollIntoView({block: "nearest"});
+      }
+    }, "pipeline-node " + status);
+    item.setAttribute("aria-label", label + " · " + status);
+    item.setAttribute("aria-disabled", String(index < 0));
+    flow.append(el("li", "", item));
+  }
+  return flow;
+}
+
 function traceStage(step, index) {
   const item = el("details", "trace-step");
+  item.id = "trace-step-" + index;
   const duration = step.ms === undefined ? "" : step.ms.toLocaleString() + " ms";
   item.append(el("summary", "", el("span", "step-index", String(index + 1)),
     el("span", "stage", step.stage), el("span", "stage-summary", step.summary),
     el("span", "muted", duration)));
   const raw = el("pre", "", JSON.stringify(step.details, null, 2));
-  const body = el("div", "trace-body");
+  const body = el("div", "trace-body", el("p", "trace-explanation", explanations[step.stage] ?? step.summary));
+  const details = step.details;
+  if (step.stage === "Intent") {
+    const proposed = details.model_proposal ?? details.proposal ?? {};
+    const effective = details.effective_proposal ?? proposed;
+    body.append(facts([["Model", details.model], ["Proposed intent", proposed.intent],
+      ["Proposed team", proposed.team], ["Model’s stated reason", proposed.reason],
+      ["Effective intent", effective.intent], ["Effective team", effective.team],
+      ["Policy", details.policy_override ?? details.team_policy],
+      ["Tokens in / out", details.input_tokens == null ? "" : details.input_tokens + " / " + details.output_tokens]]));
+  }
+  if (step.stage === "Tool policy") {
+    body.append(facts([["Tool", tools[details.tool] ?? details.tool], ["Role", details.role],
+      ["Allowed roles", details.permitted_roles?.join(", ")], ["Enabled", details.enabled ? "Yes" : "No"],
+      ["Approval", details.approval ? "Required" : "Automatic read"], ["Asset", details.arguments?.asset],
+      ["Reason", details.arguments?.summary]]));
+  }
+  if (step.stage === "Decision" || step.stage === "Evidence decision") {
+    body.append(facts([["Result", details.verdict], ["Rule", details.rule?.replaceAll("_", " ")],
+      ["Review team", details.team], ["Threshold", details.threshold],
+      ["Passages passed to generation", details.selected_sources?.length]]));
+  }
+  if (step.stage === "Claim verification") {
+    for (const check of details.checks) body.append(decisionRow(check.claim?.text ?? "Draft claim", check, details.threshold));
+  }
+  if (step.stage === "Qwen generation") {
+    for (const claim of Array.isArray(details.draft?.claims) ? details.draft.claims : []) {
+      if (typeof claim?.text === "string") body.append(el("p", "decision-input", claim.text));
+    }
+  }
   if (step.stage === "Retrieval") {
+    body.append(facts([["Model", details.model], ["Eligible passages", details.eligible_passages],
+      ["Query", details.query], ["Ranking", details.ranking]]));
     for (const source of step.details.sources) {
       body.append(el("div", "score-row", el("span", "", "Cosine similarity " + source.similarity.toFixed(3)),
         evidenceCard(source)));
@@ -223,8 +414,7 @@ function traceStage(step, index) {
     const list = el("div", "checks");
     for (const decision of decisions) {
       const name = step.details.per_source.includes(decision) ? "Passage " + (decisions.indexOf(decision) + 1) : "Combined";
-      list.append(el("div", "check", el("span", "", name), el("strong", "", decision.label),
-        el("span", "muted", decision.confidence == null ? "No score" : decision.confidence.toFixed(3))));
+      list.append(decisionRow(name, decision, step.details.classifier_threshold));
     }
     body.append(list);
   }
@@ -242,33 +432,69 @@ function renderTrace(run) {
   }
   const header = el("section", "card trace-header", badge(run.status), el("h2", "", run.question),
     el("p", "muted", (run.owner ?? "") + (run.team ? " · " + run.team : "")));
+  const open = new Set([...output.querySelectorAll(".trace-step[open]")].map((item) => item.id));
+  const sameRun = output.dataset.run === run.id;
+  output.dataset.run = run.id;
   const steps = el("div", "trace-flow", ...(run.events ?? []).map(traceStage));
-  output.replaceChildren(header, steps);
-  if (run.status === "review" && run.owner !== state.user.username &&
-      (state.user.role === "admin" || state.user.team === run.team)) {
-    output.append(reviewForm(run));
+  if (sameRun) for (const item of steps.children) if (open.has(item.id)) item.open = true;
+  output.replaceChildren(header, pipeline(run), ...(run.status === "running" ? [progressCard(run)] : []), steps);
+  if (run.status === "review") output.append(reviewLink(run));
+}
+
+function renderReview(run) {
+  const output = $("#review-result");
+  if (!run) {
+    const text = state.user.role === "operator"
+      ? "Open a review from your request to see its status. Sign in as the assigned reviewer to respond."
+      : "Select a request from the review queue.";
+    output.replaceChildren(el("p", "muted", text));
+    return;
   }
+  const header = el("section", "card review-header", badge(run.status), el("h2", "", run.question),
+    el("p", "muted", run.team ? "Assigned to " + run.team : ""), el("p", "", run.message));
+  output.replaceChildren(header);
+  if (run.review) {
+    output.append(el("section", "card review-note", el("h2", "", "Reviewer response"),
+      el("p", "", run.review.note), el("small", "muted", run.review.by)));
+    return;
+  }
+  if (run.status !== "review") return;
+  const eligible = run.owner !== state.user.username &&
+    (state.user.role === "admin" || state.user.team === run.team);
+  if (eligible) output.append(reviewForm(run));
+  else output.append(el("p", "muted", "Sign in as the assigned reviewer to respond to this request."));
 }
 
 function reviewForm(run) {
-  const form = el("form", "card stack", el("h2", "", "Review request"));
+  const form = el("form", "card stack review-form", el("h2", "", "Review request"));
   for (const source of run.sources) form.append(evidenceCard(source));
+  const decision = run.events?.findLast((event) => event.stage === "Decision");
+  if (decision?.details.rule) form.append(facts([["Gate rule", decision.details.rule.replaceAll("_", " ")]]));
+  const verification = run.events?.findLast((event) => event.stage === "Claim verification");
+  if (verification?.details.checks.length) {
+    const drafts = el("section", "proposal", el("h3", "", "Draft claims for review"));
+    for (const check of verification.details.checks) {
+      drafts.append(decisionRow(check.claim?.text ?? "Draft claim", check, verification.details.threshold));
+    }
+    form.append(drafts);
+  }
   if (run.proposal) {
     const proposal = run.proposal;
-    form.append(el("div", "proposal", el("strong", "", "Proposed intent · " + proposal.intent),
+    form.append(el("div", "proposal", el("strong", "", "Proposed action · " + (tools[proposal.intent] ?? proposal.intent)),
       el("p", "", [proposal.asset, proposal.summary].filter(Boolean).join(" · "))));
   }
   const note = el("textarea", "");
   note.rows = 3;
   note.required = true;
   note.maxLength = 1500;
-  const approve = el("button", "primary", "Approve");
+  const approve = el("button", "primary", tools[run.proposal?.intent] ? "Approve action" : "Submit response");
   const reject = el("button", "secondary", "Reject");
   approve.value = "approve";
   reject.value = "reject";
   form.append(el("label", "", "Review note visible to the requester", note), el("div", "actions", approve, reject));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!event.submitter) return;
     approve.disabled = reject.disabled = true;
     try {
       await api("/runs/" + run.id + "/review",
@@ -288,18 +514,30 @@ async function refresh() {
   const user = state.user;
   state.pending = true;
   try {
-    const [health, runs] = await Promise.all([api("/health"), api("/runs")]);
+    const [health, runs, workplace] = await Promise.all([
+      api("/health"), api("/runs"), demo ? api("/workplace") : null,
+    ]);
     if (state.user !== user) return;
     state.runs = runs;
+    if (workplace) renderWorkplace(workplace);
     state.modelReady = health.ready;
     $("#send").disabled = !health.ready;
     $("#model-state").textContent = health.message;
     $("#model-dot").classList.toggle("ready", health.ready);
     renderHistory();
-    if (state.view === "admin") await loadDocuments();
-    else if (state.selected) {
+    if (state.view === "admin") {
+      // The catalog polls independently of editable policy fields.
+      if (Date.now() - (state.lastCatalogPoll ?? 0) > 3500) {
+        state.lastCatalogPoll = Date.now();
+        await loadDocuments();
+      }
+    }
+    else if (state.view === "review" && !state.selected && state.user.role !== "operator") {
+      const next = runs.find((run) => run.status === "review");
+      if (next) await loadRun(next.id);
+    } else if (state.selected) {
       const current = runs.find((run) => run.id === state.selected);
-      if (state.view === "trace" || current?.status !== state.active?.status || current?.status === "running") {
+      if (state.view === "trace" || state.view === "review" || current?.status !== state.active?.status || current?.status === "running") {
         await loadRun(state.selected);
       }
     }
@@ -331,7 +569,9 @@ function renderCorpus(documents) {
 
 async function loadDocuments() {
   const user = state.user;
-  const {documents, types} = await api("/admin/documents");
+  const data = await api("/admin/documents");
+  const {types} = data;
+  const documents = data.documents.filter((doc) => (doc.collection === "MX-240 demo") === demo);
   if (state.user !== user || state.view !== "admin") return;
   const signature = JSON.stringify(documents);
   if (signature === state.documentSignature) return;
@@ -419,7 +659,8 @@ async function loadPolicy() {
   }
 
   const collectionSection = el("fieldset", "", el("legend", "", "Document collections"));
-  const names = new Set([...Object.keys(policy.collections), ...documents.map((doc) => doc.collection)]);
+  const names = new Set([...Object.keys(policy.collections), ...documents.map((doc) => doc.collection)]
+    .filter((name) => (name === "MX-240 demo") === demo));
   for (const name of [...names].sort()) {
     policy.collections[name] ??= [];
     collectionSection.append(el("div", "policy-line", el("strong", "", name),
@@ -427,7 +668,7 @@ async function loadPolicy() {
         policy.collections[name] = toggleRole(policy.collections[name], role, checked);
       }, true)));
   }
-  $("#policy-fields").replaceChildren(thresholdField, toolSection, collectionSection);
+  $("#policy-fields").replaceChildren(thresholdField, ...(demo ? [toolSection] : []), collectionSection);
   $("#policy-form").onsubmit = async (event) => {
     event.preventDefault();
     try {
@@ -438,7 +679,17 @@ async function loadPolicy() {
   };
 }
 
-$("#examples").append(...examples.map(([title, question]) => button(title, () => {
+$("#workplace").hidden = !demo;
+document.body.classList.toggle("demo-layout", demo);
+if (demo) {
+  $("#operator-context").textContent = "MX-240 maintenance demo";
+  $("#operator-title").textContent = "Ask about an asset";
+  $("#operator-description").textContent = "Check a record or request an action in the simulated workplace.";
+  $("#login-context").textContent = "Sign in to the MX-240 maintenance demo.";
+  $("#question").placeholder = "Ask a question or request a demo action…";
+}
+$("#upload-form").closest(".card").hidden = demo;
+$("#examples").append(...(demo ? examples : []).map(([title, question]) => button(title, () => {
   $("#question").value = question;
   $("#question").focus();
 }, "example")));
@@ -516,4 +767,10 @@ try {
   showLogin();
   if (error.status !== 401) $("#login-error").textContent = error.message;
 }
-setInterval(refresh, 2100);
+setInterval(refresh, 950);
+setInterval(() => {
+  for (const timer of document.querySelectorAll(".elapsed[data-since]")) {
+    const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(timer.dataset.since)) / 1000));
+    timer.textContent = Number.isFinite(seconds) ? seconds + " s" : "";
+  }
+}, 500);

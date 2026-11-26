@@ -174,3 +174,78 @@ fieldset p { margin-bottom: 6px; font-size: .85rem; }
   .trace-step > summary { grid-template-columns: auto minmax(0, 1fr) auto; }
   .trace-step .stage-summary { grid-column: 2 / -1; grid-row: 2; }
 }
+
+.demo-layout .layout { grid-template-columns: minmax(168px, 208px) minmax(375px, 1fr) minmax(236px, 305px); }
+.demo-layout .main-panel { padding-inline: clamp(18px, 3vw, 38px); }
+.demo-layout .intro { padding-top: clamp(18px, 5vh, 65px); }
+.workplace { background: #eaf0ec; border-left: 1px solid var(--line); padding: 22px 15px; min-width: 0; }
+.workplace-heading h2 { margin: 0 0 4px; font-size: 1.4rem; }
+.workplace-heading > p:last-child { font-size: .82rem; }
+.machine { padding: 12px; margin-bottom: 12px; border: 1px solid #cbdad1; border-radius: 10px; background: #fdfefd; }
+.machine-title { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.machine-title h3 { margin: 2px 0 0; }
+.machine-title .muted, .machine-name { font-size: .76rem; }
+.machine-name { margin: 2px 0 5px; }
+.machine-graphic { position: relative; max-width: 240px; height: 106px; margin: 6px auto; }
+.machine-housing { position: absolute; inset: 16px 10% 13px; background: linear-gradient(130deg, #b8c9c3, #7b9b90); border: 1px solid #53796d; border-radius: 7px 7px 2px 2px; box-shadow: 5px 3px #41685d; }
+.machine-window { position: absolute; inset: 11px 36% 11px 13%; background: #213d3a; border: 4px solid #5a7a71; border-radius: 4px; overflow: hidden; }
+.machine-window::after { content: ""; position: absolute; top: 0; bottom: 0; left: 49%; width: 2px; background: #92aaa1; }
+.spindle { position: absolute; top: 10%; left: 37%; width: 24%; height: 48%; background: #8bb9a6; border-radius: 2px 2px 8px 8px; }
+.table-bed { position: absolute; bottom: 13%; left: 13%; width: 74%; height: 12%; background: #65847c; }
+.machine-console { position: absolute; top: 18%; left: 72%; width: 19%; height: 49%; background: #263f3a; display: flex; justify-content: center; align-items: end; gap: 2px; padding-bottom: 5%; border-radius: 3px; }
+.machine-console::before { content: ""; position: absolute; inset: 12% 14% 50%; border-radius: 1px; background: #a7d7b7; }
+.machine-console span { width: 3px; height: 3px; border-radius: 50%; background: #80ae99; }
+.machine-tower { position: absolute; top: 2px; right: 21%; width: 9px; height: 18px; border-radius: 2px; background: linear-gradient(#f1c16f 46%, #577c71 46%); }
+.machine-base { position: absolute; inset: auto 7% 7px; height: 9px; border-radius: 3px; background: #355a50; }
+.facts { display: grid; grid-template-columns: minmax(92px, .85fr) minmax(0, 1.6fr); gap: 5px 9px; font-size: .85rem; margin: 10px 0; overflow-wrap: anywhere; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; font-weight: 600; }
+.machine .facts { font-size: .76rem; margin-bottom: 0; }
+.workplace-activity { margin-top: 19px; }
+.workplace-activity > div > p { font-size: .82rem; }
+.workplace-event { border-left: 2px solid #58a78b; padding-left: 9px; margin-bottom: 11px; font-size: .82rem; overflow-wrap: anywhere; }
+.workplace-event small { display: block; }
+.workplace-event p { margin: 3px 0 0; }
+.progress-card { border: 1px solid #d4e5dc; background: #f2f8f4; border-radius: 9px; padding: 12px; margin-bottom: 10px; }
+.progress-heading { display: flex; gap: 9px; align-items: center; }
+.progress-card p { margin: 6px 0 0; }
+.elapsed { margin-left: auto; min-width: 3ch; font-variant-numeric: tabular-nums; }
+.spinner { width: 15px; height: 15px; border-radius: 50%; border: 2px solid #c2dbcc; border-top-color: #26755d; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.pipeline { margin: 14px 0; padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; list-style: none; background: #eaf0ec; border: 1px solid var(--line); border-radius: 8px; }
+.pipeline li { display: flex; align-items: center; gap: 6px; }
+.pipeline li + li::before { content: "›"; color: #577c71; }
+.pipeline-node { font-size: .78rem; border: 1px solid #cbdad1; padding: 5px 8px; border-radius: 6px; background: #fff; color: #294a40; }
+.pipeline-node.complete { background: #d9eee2; }
+.pipeline-node.active { border-color: #2b8668; background: #c6e7d9; font-weight: 700; }
+.pipeline-node.skipped { background: #eff3f0; color: #526560; }
+.pipeline-node[aria-disabled=true] { cursor: default; }
+.trace-explanation { font-size: .87rem; margin-bottom: 10px; }
+.decision-row { margin-bottom: 7px; padding: 7px; border: 1px solid var(--line); border-radius: 5px; }
+.decision-row > summary { display: grid; grid-template-columns: minmax(82px, 1fr) minmax(70px, 1fr) auto; gap: 7px; font-size: .83rem; overflow-wrap: anywhere; }
+.decision-input { font-size: .83rem; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 5px; }
+.review-link { display: inline-block; text-decoration: none; }
+.review-header, .review-form { margin-bottom: 13px; }
+.review-header h2 { margin: 10px 0 4px; }
+.review-header p { margin-bottom: 8px; }
+.action-result { color: var(--green-dark); font-weight: 680; }
+@media (max-width: 1120px) {
+  .demo-layout .layout { grid-template-columns: minmax(135px, 175px) minmax(300px, 1fr) minmax(210px, 235px); }
+}
+@media (max-width: 880px) {
+  .demo-layout .layout { grid-template-columns: minmax(0, 1fr) minmax(200px, 235px); }
+  .demo-layout .sidebar { grid-column: 1 / -1; border-bottom: 1px solid var(--line); }
+  .demo-layout .history { display: flex; overflow-x: auto; }
+  .demo-layout .history-item { flex: 0 0 175px; }
+}
+@media (max-width: 650px) {
+  .demo-layout .layout { grid-template-columns: minmax(0, 1fr); }
+  .workplace { border-left: 0; border-top: 1px solid var(--line); }
+  #workplace-machines { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 9px; }
+}
+@media (max-width: 430px) {
+  .topbar nav button { padding-inline: 7px; font-size: .82rem; }
+}
+.machine-graphic.under-hold .machine-tower { background: linear-gradient(#d66c64 46%, #577c71 46%); }
+.machine-graphic.inspection-booked .machine-console::before { background: #f4d398; }

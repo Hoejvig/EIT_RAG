@@ -29,7 +29,11 @@ SOURCE_TYPES = ("Manual", "Procedure", "Work order", "Operator log",
 TOOLS = {
     "find_tickets": ("Search demo tickets", "read"),
     "create_ticket": ("Create demo ticket", "write"),
+    "machine_status": ("Inspect workplace status", "read"),
+    "schedule_inspection": ("Schedule a maintenance inspection", "write"),
+    "place_quality_hold": ("Record a quality hold", "write"),
 }
+DEMO_COLLECTION = "MX-240 demo"
 UPLOAD_LIMIT = 10 * 1024 * 1024
 
 SCHEMA = """
@@ -48,13 +52,21 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, question TEXT NOT NULL,
     status TEXT NOT NULL, team TEXT, payload TEXT NOT NULL,
-    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, mode TEXT NOT NULL DEFAULT 'study'
 );
 CREATE INDEX IF NOT EXISTS runs_queue ON runs(status, team);
 CREATE TABLE IF NOT EXISTS tickets (
     id TEXT PRIMARY KEY, run TEXT UNIQUE NOT NULL REFERENCES runs(id),
     team TEXT NOT NULL, asset TEXT NOT NULL, summary TEXT NOT NULL,
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS demo_machines (
+    asset TEXT PRIMARY KEY, name TEXT NOT NULL, cell TEXT NOT NULL,
+    state TEXT NOT NULL, inspection TEXT NOT NULL, quality TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS demo_activity (
+    run TEXT PRIMARY KEY REFERENCES runs(id), asset TEXT NOT NULL REFERENCES demo_machines(asset),
+    kind TEXT NOT NULL, note TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY, username TEXT NOT NULL, expires INTEGER NOT NULL
@@ -83,19 +95,32 @@ def initialize():
     with database() as db:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)")}
+        if "mode" not in columns:
+            db.execute("ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'study'")
+            db.execute("""UPDATE runs SET mode='demo' WHERE
+                          json_extract(payload,'$.proposal.intent') IN ('find_tickets','create_ticket')
+                          OR EXISTS (SELECT 1 FROM json_each(runs.payload,'$.sources')
+                                     WHERE json_extract(value,'$.collection')=?)""", (DEMO_COLLECTION,))
+        db.execute("CREATE INDEX IF NOT EXISTS runs_mode_created ON runs(mode,created)")
+        db.executemany("INSERT OR IGNORE INTO demo_machines VALUES(?,?,?,?,?,?)", [
+            ("MX-240-A", "CNC machining centre", "Cell 01", "Stopped", "Awaiting inspection", "Under assessment"),
+            ("MX-240-B", "CNC machining centre", "Cell 02", "Idle", "None scheduled", "Released"),
+        ])
         db.execute("UPDATE documents SET status='queued' WHERE status='indexing'")
         interrupted = db.execute("SELECT * FROM runs WHERE status='running'").fetchall()
         for row in interrupted:
             run = unpack(row)
             run.update(status="review", team="Specialist",
                        message="Processing was interrupted. A specialist can review this request.")
+            run.pop("progress", None)
             run["events"].append({"stage": "Decision", "summary": "Processing interrupted",
                                   "details": {"rule": "interrupted"}})
             save_run(db, run)
     seed = ROOT / "data" / "storkmind"
     for path in sorted(seed.glob("*.pdf")):
         types = dict(zip(("D1", "D2", "D3", "D4", "D5", "D6"), SOURCE_TYPES))
-        enqueue(path.name, types.get(path.name[:2], "Reference"), "MX-240 demo", path.read_bytes())
+        enqueue(path.name, types.get(path.name[:2], "Reference"), DEMO_COLLECTION, path.read_bytes())
 
 
 def enqueue(name, kind, collection, body):
@@ -198,14 +223,15 @@ def index_document(db_id, ollama):
 def settings(db):
     defaults = {
         "threshold": 0.8,
-        "collections": {"MX-240 demo": list(ROLES)},
-        "tools": {
-            "find_tickets": {"enabled": True, "roles": list(ROLES), "approval": False},
-            "create_ticket": {"enabled": True, "roles": list(ROLES), "approval": True},
-        },
+        "collections": {DEMO_COLLECTION: list(ROLES)},
+        "tools": {name: {"enabled": True, "roles": list(ROLES), "approval": mode == "write"}
+                  for name, (_, mode) in TOOLS.items()},
     }
     saved = db.execute("SELECT value FROM settings WHERE key='policy'").fetchone()
-    return json.loads(saved["value"]) if saved else defaults
+    if saved:
+        policy = json.loads(saved["value"])
+        return {**defaults, **policy, "tools": {**defaults["tools"], **policy["tools"]}}
+    return defaults
 
 
 def role_can_read(policy, role, collection):
@@ -219,14 +245,14 @@ def tool_allowed(policy, role, name):
 
 def unpack(row):
     run = json.loads(row["payload"])
-    return {**run, **{key: row[key] for key in ("id", "owner", "question", "status", "team", "created")}}
+    return {**run, **{key: row[key] for key in ("id", "owner", "question", "status", "team", "created", "mode")}}
 
 
 def save_run(db, run):
-    columns = ("id", "owner", "question", "status", "team", "created")
+    columns = ("id", "owner", "question", "status", "team", "created", "mode")
     payload = encode({key: value for key, value in run.items() if key not in columns})
     db.execute(
-        """INSERT INTO runs(id,owner,question,status,team,payload) VALUES(?,?,?,?,?,?)
+        """INSERT INTO runs(id,owner,question,status,team,mode,payload) VALUES(?,?,?,?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET status=excluded.status, team=excluded.team, payload=excluded.payload""",
-        (run["id"], run["owner"], run["question"], run["status"], run["team"], payload),
+        (run["id"], run["owner"], run["question"], run["status"], run["team"], run["mode"], payload),
     )

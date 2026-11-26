@@ -9,10 +9,12 @@ Start the app and its local Ollama service from this checkout:
 docker compose up --build
 ```
 
-Open [Operations Desk](http://127.0.0.1:8080). First start pulls Qwen3.5 4B, Laya,
-and EmbeddingGemma 2 270M, then indexes the bundled MX-240 PDFs. The model indicator
-shows startup progress. Model downloads, uploads, chat runs, reviews, and the demo
-ticket register persist in Docker volumes.
+Open the [document workspace](http://127.0.0.1:8080/) for a study using uploaded
+documents. Open the [workplace demo](http://127.0.0.1:8080/demo) for the fictional
+MX-240 work cells. The two workspaces have separate search corpora, request
+histories, and review queues. First start pulls Qwen3.5 4B, Laya, and EmbeddingGemma
+2 270M, then indexes the bundled MX-240 PDFs for the demo. Model downloads, uploads,
+runs, reviews, and simulated workplace changes persist in Docker volumes.
 
 If the app is still waiting for models, inspect the pull service and the Ollama
 server's model list:
@@ -49,24 +51,34 @@ passwords with the corresponding `DEMO_<ACCOUNT>_PASSWORD` Compose variables.
 Use separate browser profiles to keep an operator and a reviewer signed in at
 the same time. Set `EIT_RAG_PORT` if port 8080 is already in use.
 
+### Study with an engineer
+
+1. At `/`, sign in as **Admin**, upload the study documents, and wait for the
+   catalog to show that they are indexed. PDF inputs need an extractable text
+   layer. CSV needs a header. JSON accepts an object or an array of objects.
+   Files can be up to 10 MiB.
+2. Grant the operator and any participating reviewer access to the collection
+   under **Permissions and review rules**. New collections start with admin access.
+3. Sign in as **Operator** at `/` and ask questions about those documents.
+   The view shows processing progress and citations. Review requests link to
+   `/review`. Assigned reviewers can open those cases and respond there.
+   Use separate browser profiles to watch both sides simultaneously.
+
 ### Demo walkthrough
 
-1. As **Operator**, use **Installed filter**. Check that the answer cites the
-   work order for the temporary FR-22B installation. The filter procedure
-   describes the specified FR-22A.
-2. Try **Missing reading**. The work order leaves the coolant flow field blank.
-   The app should expose the gap or hold the case for review.
-3. Try **Restart review**, then sign in as **HSE** and find it in **Technical**.
-   Open the retrieved sources, classification and gate events. The HSE note
-   records the review in the app. Plant sign-off stays with the responsible people.
-4. As **Operator**, submit **Demo ticket**. In **Technical**, approve it as the
-   assigned reviewer or as **Admin**. Then ask the operator view to find tickets
-   for MX-240-A and check the new ticket number.
-5. In **Admin**, upload a document or dataset. PDF inputs need an extractable text
-   layer. CSV needs a header. JSON accepts one object or an array of objects.
-   Files can be up to 10 MiB. Browse the indexed passages and grant document access
-   under **Permissions and review rules**. New collections start with admin access.
-   Reviewers need access to a run's source collections to open its trace.
+1. At `/demo`, sign in as **Operator** and try **Installed filter** or
+   **Missing reading**. In **Technical**, follow the clickable pipeline and
+   inspect source scores, the classifier's outcomes, and the backend rule used
+   to decide what happened.
+2. Try **Machine status** for a read from the simulated workplace. Try
+   **Schedule inspection**, **Quality hold**, or **Demo ticket** for an action
+   requiring human approval.
+3. Open the review link or go to `/demo/review`. Sign in there as the assigned
+   **Maintenance** or **Quality** reviewer, or as **Admin**. Inspect the
+   evidence and proposed action, then approve or reject with a note.
+4. Watch the workplace's machine record and activity log update after approval.
+   Rejections leave the record as it was. **Restart review** goes to **HSE** and
+   records a reviewer response. Plant sign-off stays with the responsible people.
 
 ### Verification and storage
 
@@ -79,10 +91,11 @@ the same time. Set `EIT_RAG_PORT` if port 8080 is already in use.
   individually, with a combined excerpt check and exact-quote verification for
   generated claims. Use English for the demo. Classifier confidence is a routing
   score and the initial threshold of 0.80 is a configurable demo setting.
-- Tool permissions are enforced server-side. The demo tools search or create
-  local tickets. Write approval, ticket creation, and their audit event share a
-  SQLite transaction. Technical trace access follows the reviewer assignment
-  and source collection permissions.
+- Tool permissions are enforced server-side. The demo reads machine status and
+  searches tickets, and can propose a ticket, inspection, or quality hold.
+  Approval, its workplace change, and the audit event share a SQLite transaction.
+  Trace access follows account and source permissions. Demo operators can inspect
+  their own run traces.
 
 ### Development checks
 

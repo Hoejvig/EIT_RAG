@@ -13,11 +13,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import agent, store
+from . import agent, store, workplace
 from .ollama import ModelError, Ollama
 
 WEB = Path(__file__).resolve().parent / "web"
-ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+PAGES = {"/", "/review", "/demo", "/demo/", "/demo/review"}
+ASSETS = {"/app.js": ("app.js", "text/javascript"),
           "/styles.css": ("styles.css", "text/css")}
 PASSWORDS = {
     name: os.environ.get(f"DEMO_{name.upper()}_PASSWORD", f"demo-{name}") for name in store.USERS
@@ -90,13 +91,13 @@ def view_run(run, technical):
     return result
 
 
-def health():
+def health(mode="study"):
     status = dict(MODEL_STATE)
-    if status["ready"]:
+    if status["ready"] and mode == "demo":
         with store.database() as db:
             seed_pending = db.execute(
                 """SELECT COUNT(*) FROM documents
-                   WHERE collection='MX-240 demo' AND status IN ('queued','indexing')"""
+                   WHERE collection=? AND status IN ('queued','indexing')""", (store.DEMO_COLLECTION,)
             ).fetchone()[0]
         if seed_pending:
             status.update(ready=False, message=f"Indexing MX-240 demo files ({seed_pending} remaining)")
@@ -125,7 +126,7 @@ def validate_policy(value):
         collections[collection] = roles(permitted)
     raw_tools = value.get("tools")
     if not isinstance(raw_tools, dict) or set(raw_tools) != set(store.TOOLS):
-        raise ValueError("Expected configuration for both built-in tools.")
+        raise ValueError("Expected configuration for the built-in tools.")
     tools = {}
     for name, option in raw_tools.items():
         if not isinstance(option, dict) or type(option.get("enabled")) is not bool or type(option.get("approval")) is not bool:
@@ -201,8 +202,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self):
         path = urlsplit(self.path)
-        if self.command == "GET" and path.path in ASSETS:
-            filename, mime = ASSETS[path.path]
+        if self.command == "GET" and (path.path in PAGES or path.path in ASSETS):
+            filename, mime = ASSETS.get(path.path, ("index.html", "text/html"))
             self.write_response(200, (WEB / filename).read_bytes(), mime)
             return
         try:
@@ -236,8 +237,17 @@ class Handler(BaseHTTPRequestHandler):
         return f"eit_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}"
 
     def route(self, path, query):
+        mode = "demo" if path.startswith("/api/demo/") else "study"
+        if mode == "demo":
+            path = "/api/" + path.removeprefix("/api/demo/")
+            if path == "/api/workplace" and self.command == "GET":
+                self.require_user()
+                with store.database() as db:
+                    return self.json_response(workplace.snapshot(db))
+            if path not in ("/api/health", "/api/runs") and not path.startswith("/api/runs/"):
+                raise APIError(404, "Demo API route not found.")
         if path == "/api/health" and self.command == "GET":
-            return self.json_response(health())
+            return self.json_response(health(mode))
         if path == "/api/login" and self.command == "POST":
             return self.login()
         if path == "/api/logout" and self.command == "POST":
@@ -247,11 +257,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me" and self.command == "GET":
             return self.json_response(identity(self.require_user()))
         if path == "/api/runs":
-            return self.runs(self.require_user())
+            return self.runs(self.require_user(), mode)
         if path.startswith("/api/runs/"):
             parts = path.split("/")
             if len(parts) == 4 or (len(parts) == 5 and parts[4] == "review"):
-                return self.run_detail(self.require_user(), parts[3], len(parts) == 5)
+                return self.run_detail(self.require_user(), parts[3], len(parts) == 5, mode)
         if path == "/api/admin/policy":
             self.require_user("admin")
             return self.policy()
@@ -265,31 +275,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.document(parts[4], len(parts) == 6, query)
         raise APIError(404, "Page or API route not found.")
 
-    def runs(self, username):
+    def runs(self, username, mode):
         if self.command == "POST":
             question = self.json_body().get("question")
             if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1200:
                 raise ValueError("Enter a request between 1 and 1,200 characters.")
-            status = health()
+            status = health(mode)
             if not status["ready"]:
                 raise APIError(503, status["message"])
             if not CAPACITY.acquire(blocking=False):
                 raise APIError(429, "The request queue is full. Try again shortly.")
             try:
-                run = agent.new_run(username, question.strip())
+                run = agent.new_run(username, question.strip(), mode)
+                initial = view_run(run, False)
                 POOL.submit(run_in_background, run)
             except Exception:
                 CAPACITY.release()
                 raise
-            return self.json_response(view_run(run, False), 202)
+            return self.json_response(initial, 202)
 
         role, team = store.USERS[username]
         with store.database() as db:
             if role == "admin":
-                rows = db.execute("SELECT * FROM runs ORDER BY created DESC LIMIT 100")
+                rows = db.execute("SELECT * FROM runs WHERE mode=? ORDER BY created DESC LIMIT 100", (mode,))
             else:
-                rows = db.execute("SELECT * FROM runs WHERE owner=? OR team=? ORDER BY created DESC LIMIT 100",
-                                  (username, team))
+                rows = db.execute(
+                    "SELECT * FROM runs WHERE mode=? AND (owner=? OR team=?) ORDER BY created DESC LIMIT 100",
+                    (mode, username, team),
+                )
             runs = []
             for row in rows:
                 run = store.unpack(row)
@@ -297,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
                     runs.append({key: run[key] for key in ("id", "owner", "question", "status", "team", "created")})
         return self.json_response(runs)
 
-    def run_detail(self, username, run_id, review):
+    def run_detail(self, username, run_id, review, mode):
         role, team = store.USERS[username]
         if review:
             if self.command != "POST":
@@ -311,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
         with store.database() as db:
             if review:
                 db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            row = db.execute("SELECT * FROM runs WHERE id=? AND mode=?", (run_id, mode)).fetchone()
             if row is None or not can_view(db, store.unpack(row), username):
                 raise APIError(404, "Request not found.")
             run = store.unpack(row)
@@ -326,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(409, str(error)) from error
             elif self.command != "GET":
                 raise APIError(405, "Use GET to view a request.")
-        return self.json_response(view_run(run, role != "operator"))
+        return self.json_response(view_run(run, role != "operator" or mode == "demo"))
 
     def policy(self):
         with store.database() as db:
@@ -341,6 +354,8 @@ class Handler(BaseHTTPRequestHandler):
             name = query.get("name", [""])[0]
             collection = query.get("collection", [""])[0].strip()
             kind = query.get("kind", [""])[0]
+            if collection.casefold() == store.DEMO_COLLECTION.casefold():
+                raise ValueError("Choose a different collection name. The bundled demo collection is reserved.")
             result = store.enqueue(name, kind, collection, self.body(store.UPLOAD_LIMIT))
             INDEX_WAKE.set()
             return self.json_response(result, 202)

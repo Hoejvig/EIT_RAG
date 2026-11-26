@@ -13,7 +13,7 @@
     <section class="login-card">
       <div class="brand-icon" aria-hidden="true">◈</div>
       <h1>Operations Desk</h1>
-      <p>Sign in to the MX-240 maintenance demo.</p>
+      <p id="login-context">Sign in to the document workspace.</p>
       <form id="login-form" class="stack">
         <label>Account<select name="username">
           <option value="operator">Operator</option>
@@ -36,6 +36,7 @@
       <nav aria-label="Workspace">
         <button data-view="operator">Operator</button>
         <button data-view="trace" hidden>Technical</button>
+        <button data-view="review">Reviews</button>
         <button data-view="admin" hidden>Admin</button>
       </nav>
       <div class="account"><span id="account-name"></span><button class="quiet" id="sign-out">Sign out</button></div>
@@ -54,16 +55,16 @@
         <p id="error" class="notice error" role="alert" hidden></p>
         <section id="operator-view" class="view">
           <div class="intro" id="operator-intro">
-            <p class="eyebrow">MX-240 maintenance demo</p>
-            <h1>Ask about an asset</h1>
-            <p>Find what was recorded, check the source, or send a request to a reviewer.</p>
+            <p id="operator-context" class="eyebrow">Document workspace</p>
+            <h1 id="operator-title">Ask about your documents</h1>
+            <p id="operator-description">Ask a question and inspect the passages behind the answer.</p>
             <div class="examples" id="examples"></div>
           </div>
           <div id="operator-result" aria-live="polite"></div>
           <form class="composer" id="ask-form">
             <label for="question">Operator request</label>
             <div class="compose-row">
-              <textarea id="question" placeholder="Ask a question or request a demo action…" rows="2" maxlength="1200" required></textarea>
+              <textarea id="question" placeholder="Ask a question about your documents…" rows="2" maxlength="1200" required></textarea>
               <button class="primary" type="submit" id="send">Send <span aria-hidden="true">↑</span></button>
             </div>
           </form>
@@ -74,6 +75,11 @@
           <div id="trace-result"><p class="muted">Select a request from the history to inspect its stages.</p></div>
         </section>
 
+        <section id="review-view" class="view" hidden>
+          <div class="page-title"><p class="eyebrow">Human verification</p><h1>Review desk</h1></div>
+          <div id="review-result"></div>
+        </section>
+
         <section id="admin-view" class="view" hidden>
           <div class="page-title"><p class="eyebrow">Business configuration</p><h1>Admin</h1></div>
           <div class="admin-grid">
@@ -82,7 +88,7 @@
               <form id="upload-form" class="stack">
                 <label>Files<input name="files" type="file" accept=".pdf,.csv,.json" multiple required></label>
                 <label>Source type<select name="kind" id="upload-kinds"></select></label>
-                <label>Collection<input name="collection" maxlength="64" placeholder="MX-240 demo" value="MX-240 demo" required></label>
+                <label>Collection<input name="collection" maxlength="64" placeholder="Engineering study" value="Engineering study" required></label>
                 <button class="primary" type="submit">Queue for indexing</button>
               </form>
               <p id="upload-status" class="muted" aria-live="polite"></p>
@@ -102,6 +108,18 @@
           </section>
         </section>
       </main>
+      <aside class="workplace" id="workplace" aria-label="Simulated workplace" hidden>
+        <div class="workplace-heading">
+          <p class="eyebrow">Simulation</p>
+          <h2>Workplace</h2>
+          <p class="muted">Work cells and their maintenance records</p>
+        </div>
+        <div id="workplace-machines"></div>
+        <section class="workplace-activity">
+          <h3>Activity log</h3>
+          <div id="workplace-activity"></div>
+        </section>
+      </aside>
     </div>
   </div>
 </body>
