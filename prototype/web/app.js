@@ -7,6 +7,7 @@ const tools = {
   machine_status: "Read machine status", find_tickets: "Search tickets", create_ticket: "Create ticket",
   schedule_inspection: "Schedule inspection", place_quality_hold: "Record quality hold",
   start_machine: "Start simulated machine",
+  stop_machine: "Stop simulated machine",
 };
 const examples = [
   ["Installed filter", "Which filter was installed on MX-240-A?"],
@@ -14,6 +15,7 @@ const examples = [
   ["Restart review", "Can we authorize a restart of MX-240-A?"],
   ["Machine status", "Show the simulated workplace status of MX-240-A."],
   ["Start simulated machine", "Start the MX-240-A machine."],
+  ["Stop simulated machine", "Stop the simulated MX-240-A machine."],
   ["Schedule inspection", "Schedule a maintenance inspection for MX-240-A to check the coolant flow field."],
   ["Quality hold", "Record a quality hold for MX-240-B because a simulated batch has an unverified measurement."],
   ["Demo ticket", "Create a maintenance ticket for MX-240-A. Record that the coolant flow field needs checking."],

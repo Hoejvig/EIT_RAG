@@ -8,9 +8,11 @@ from uuid import uuid4
 from . import record_fields, retrieval, store, workplace
 from .ollama import ModelError, StructuredOutputError
 
-INTENTS = ("question", "investigate", "safety", "unclear", *(name for name in store.TOOLS if name != "start_machine"))
+MACHINE_COMMANDS = {"start": ("start_machine", "Running"), "stop": ("stop_machine", "Stopped")}
+INTENTS = ("question", "investigate", "safety", "unclear",
+           *(name for name in store.TOOLS if name not in ("start_machine", "stop_machine")))
 WRITE_TEAMS = {"schedule_inspection": "Maintenance", "create_ticket": "Maintenance",
-               "place_quality_hold": "Quality", "start_machine": "HSE"}
+               "place_quality_hold": "Quality", "start_machine": "HSE", "stop_machine": "HSE"}
 INSPECTION_COMMAND = re.compile(
     r"(?:please\s+)?schedule (?:a )?maintenance inspection for "
     r"(?P<asset>MX-240-[AB])\s+to\s+(?P<summary>[^.!?\n]{1,240})[.!]?", re.I
@@ -20,8 +22,9 @@ TICKET_COMMAND = re.compile(
     r"(?P<asset>MX-240-[AB])(?:\.\s+|:\s*|\s+to\s+)(?P<summary>[^\n]{1,240})",
     re.I,
 )
-START_COMMAND = re.compile(
-    r"(?:please\s+)?start (?:the )?(?P<asset>MX-240-[AB])(?: machine)?[.!]?", re.I,
+MACHINE_COMMAND = re.compile(
+    r"(?:please\s+)?(?P<verb>start|stop) (?:the )?(?:simulated )?"
+    r"(?P<asset>MX-240-[AB])(?: machine)?[.!]?", re.I,
 )
 GATE_REASONS = {
     "supported": "Laya found plausible support. The draft stays private until each claim passes verification.",
@@ -277,11 +280,13 @@ def action_arguments(proposal, question):
 def explicit_action(question, mode):
     if mode != "demo":
         return None
-    match = START_COMMAND.fullmatch(question)
+    match = MACHINE_COMMAND.fullmatch(question)
     if match:
-        return {"intent": "start_machine", "team": "HSE", "asset": match["asset"],
-                "summary": "Set the simulated machine state to Running.",
-                "reason": "The request explicitly asks to start a named simulated machine."}
+        verb = match["verb"].lower()
+        intent, new_state = MACHINE_COMMANDS[verb]
+        return {"intent": intent, "team": "HSE", "asset": match["asset"],
+                "summary": f"Set the simulated machine state to {new_state}.",
+                "reason": f"The request explicitly asks to {verb} a named simulated machine."}
     if SAFETY_REQUEST.search(question):
         return None
     for pattern, intent in ((INSPECTION_COMMAND, "schedule_inspection"), (TICKET_COMMAND, "create_ticket")):
@@ -297,7 +302,8 @@ def execute_request(run, ollama):
         return run_pipeline(run, ollama)
     except ModelError as error:
         event(run, "Model error", "A model call failed", {"error": str(error)})
-        if SAFETY_REQUEST.search(run["question"]) or run.get("proposal", {}).get("intent") == "safety":
+        if (SAFETY_REQUEST.search(run["question"]) or MACHINE_COMMAND.fullmatch(run["question"])
+                or run.get("proposal", {}).get("intent") == "safety"):
             return handover(run, "HSE review requested. A model call failed.", "safety_review_model_error", "HSE")
         return handover(run, "A model call failed. Review requested.", "model_unavailable",
                         run.get("proposal", {}).get("team", "Specialist"))
@@ -316,7 +322,7 @@ def run_pipeline(run, ollama):
     else:
         proposal, metrics = classify(question, ollama)
         proposed = dict(proposal)
-    if not direct and (SAFETY_REQUEST.search(question) or START_COMMAND.fullmatch(question)):
+    if not direct and (SAFETY_REQUEST.search(question) or MACHINE_COMMAND.fullmatch(question)):
         proposal.update(intent="safety", team="HSE", asset="", summary="")
         metrics["policy_override"] = "Request contains a machine-operation or safety term"
     if proposal["intent"] in WRITE_TEAMS:

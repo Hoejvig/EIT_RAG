@@ -447,6 +447,32 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(board["activity"][0]["kind"], "Simulated machine started")
         self.assertNotEqual(self.run_case(question, "study")["proposal"]["intent"], "start_machine")
 
+    def test_stop_command_waits_for_approval_and_updates_workplace(self):
+        question = "stop the simulated MX-240-A machine"
+        with store.database() as db:
+            db.execute("UPDATE demo_machines SET state='Running' WHERE asset='MX-240-A'")
+        hse, maintenance = self.login("hse"), self.login("maintenance")
+        run = self.run_case(question)
+        route = f"/api/demo/runs/{run['id']}/review"
+        decision = {"approved": True, "note": "Approved for the simulation."}
+        self.assertEqual((run["status"], run["team"], run["proposal"]["intent"]),
+                         ("review", "HSE", "stop_machine"))
+        self.assertEqual(request("POST", route, decision, maintenance)[0], 404)
+        self.assertEqual(request("POST", route, {**decision, "approved": False}, hse)[0], 200)
+        _, board, _ = request("GET", "/api/demo/workplace", token=hse)
+        self.assertEqual(board["machines"][0]["state"], "Running")
+        self.assertEqual(board["activity"], [])
+
+        new_run = self.run_case(question)
+        route = f"/api/demo/runs/{new_run['id']}/review"
+        code, reviewed, _ = request("POST", route, decision, hse)
+        self.assertEqual(code, 200)
+        self.assertEqual(reviewed["workplace_change"]["change"], "Simulated machine stopped")
+        _, board, _ = request("GET", "/api/demo/workplace", token=hse)
+        self.assertEqual(board["machines"][0]["state"], "Stopped")
+        self.assertEqual([entry["run"] for entry in board["activity"]], [new_run["id"]])
+        self.assertNotEqual(self.run_case(question, "study")["proposal"]["intent"], "stop_machine")
+
     def test_live_progress_persists_without_waiting_for_the_model(self):
         run = agent.new_run("operator", "Which filter was installed on MX-240-A?")
         operator = self.login("operator")

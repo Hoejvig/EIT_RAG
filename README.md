@@ -102,7 +102,8 @@ the same time. Set `EIT_RAG_PORT` if port 8080 is already in use.
 4. Watch the workplace's machine record and activity log update after approval.
    An approved ticket shows its ID and increments the machine's ticket count.
    **Start simulated machine** changes its state to **Running** after HSE approval,
-   provided the simulated machine has no open quality hold. **Restart review**
+   provided the simulated machine has no open quality hold. **Stop simulated machine**
+   sets the state to **Stopped** after HSE approval. **Restart review**
    records an HSE response for a readiness question.
 
 An explicit inspection command such as “Schedule a maintenance inspection for
