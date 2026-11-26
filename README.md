@@ -14,6 +14,21 @@ and EmbeddingGemma 2 270M, then indexes the bundled MX-240 PDFs. The model indic
 shows startup progress. Model downloads, uploads, chat runs, reviews, and the demo
 ticket register persist in Docker volumes.
 
+If the app is still waiting for models, inspect the pull service and the Ollama
+server's model list:
+
+```sh
+docker compose logs --tail=80 models
+docker compose exec ollama ollama list
+```
+
+The default Docker setup uses Ollama 0.40.15 and explicit Linux-compatible
+`laya:421m-english-bf16` and `embeddinggemma-2:270m-q8_0-text` tags. If upgrading
+an existing checkout, remove any stale overrides for `OLLAMA_VERSION`,
+`VERIFIER_MODEL`, and `EMBEDDING_MODEL` from your environment or `.env`, then run
+`docker compose up --build` again. Existing volumes are reused, and previously
+indexed documents are re-embedded when the embedding tag changes.
+
 For an NVIDIA host with Docker GPU support:
 
 ```sh

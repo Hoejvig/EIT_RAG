@@ -15,8 +15,8 @@ class Ollama:
     def __init__(self):
         self.base = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         self.generator = os.environ.get("GENERATOR_MODEL", "qwen3.5:4b")
-        self.judge = os.environ.get("VERIFIER_MODEL", "laya")
-        self.embedding = os.environ.get("EMBEDDING_MODEL", "embeddinggemma-2:270m")
+        self.judge = os.environ.get("VERIFIER_MODEL", "laya:421m-english-bf16")
+        self.embedding = os.environ.get("EMBEDDING_MODEL", "embeddinggemma-2:270m-q8_0-text")
 
     @property
     def models(self):

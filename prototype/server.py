@@ -44,7 +44,10 @@ def indexing_loop():
             missing = OLLAMA.models
             message = "Waiting for Ollama"
         else:
-            message = "Downloading or missing: " + ", ".join(missing) if missing else "Models ready"
+            message = (
+                f"Waiting for {', '.join(missing)}. Check docker compose logs models."
+                if missing else "Models ready"
+            )
         MODEL_STATE.update(ready=not missing, message=message)
         if not missing:
             with store.database() as db:
