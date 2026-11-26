@@ -317,7 +317,7 @@ const explanations = {
   "Action handoff": "The reviewer receives the requested asset and action. Document retrieval, drafting and citation checks apply to factual answers.",
   Retrieval: "The query embedding is compared only to indexed passages the role can read in this workspace. Similarity ranks results.",
   "Laya evidence check": "Laya classifies each passage and can check a combined excerpt. Scores measure classifier confidence.",
-  "Evidence decision": "The backend compares classifications with the configured threshold and selects the evidence sent to generation.",
+  "Evidence decision": "The backend checks support and conflicts against the configured threshold before choosing evidence for generation or sending the request to review.",
   "Qwen generation": "Qwen drafts claims with a source ID and exact quote for each one.",
   "Claim verification": "The backend locates each quote in its source. Laya checks whether the quote supports the claim and answers the question.",
   Decision: "The backend applies the final gate. A review case carries the proposed route and the evidence collected so far.",
@@ -331,7 +331,9 @@ function decisionRow(name, decision, threshold) {
   return el("details", "decision-row",
     el("summary", "", el("span", "", name), el("strong", "", decision.label),
       el("span", "muted", score)),
-    facts([["Threshold", threshold], ["Input tokens", decision.input_tokens], ["Reason", decision.reason]]),
+    facts([["Threshold", threshold], ["Gate", decision.meets_threshold == null ? "" :
+      decision.meets_threshold ? "Meets threshold" : "Below threshold or no score"],
+      ["Input tokens", decision.input_tokens], ["Reason", decision.reason]]),
     decision.input ? el("p", "decision-input", decision.input) : "",
     decision.excerpts ? el("p", "decision-input", decision.excerpts) : "",
     decision.probabilities ? facts(Object.entries(decision.probabilities)) : "");

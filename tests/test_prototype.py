@@ -123,6 +123,32 @@ class PrototypeTest(unittest.TestCase):
         self.assertFalse(run["claims"])
         self.assertTrue(any(source["flags"] for source in run["sources"]))
 
+    def test_low_confidence_conflict_yields_to_supported_work_order(self):
+        decide = self.models.decide
+
+        def classify_evidence(state, instructions, criteria):
+            if "\nProcedure:" in state and "\nWork order:" not in state:
+                return {"label": "conflicting", "confidence": 0.094, "input_tokens": 150}
+            return decide(state, instructions, criteria)
+
+        with patch.object(self.models, "decide", side_effect=classify_evidence):
+            run = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual(run["status"], "answered")
+        self.assertIn("FR-22B", run["claims"][0]["text"])
+        checks = next(item for item in run["events"] if item["stage"] == "Laya evidence check")
+        self.assertEqual(checks["details"]["per_source"][0]["label"], "conflicting")
+        self.assertFalse(checks["details"]["per_source"][0]["meets_threshold"])
+
+    def test_conflict_requires_a_decisive_score(self):
+        for confidence, rule in ((0.094, "uncertain_evidence"), (0.8, "conflicting_evidence")):
+            with self.subTest(confidence=confidence), patch.object(self.models, "decide", return_value={
+                "label": "conflicting", "confidence": confidence, "input_tokens": 150,
+            }):
+                run = self.run_case("Which filter was installed on MX-240-A?")
+                self.assertEqual(run["status"], "review")
+                self.assertEqual(run["events"][-1]["details"]["rule"], rule)
+                self.assertFalse(run["claims"])
+
     def test_unsupported_claim_and_exact_quote(self):
         with patch.object(self.models, "decide", return_value={
             "label": "supports", "confidence": 0.51, "input_tokens": 100,
