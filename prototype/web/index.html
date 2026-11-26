@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#163d3a">
+  <title>Operations Desk · EIT RAG</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="sign-in" class="login-page" hidden>
+    <section class="login-card">
+      <div class="brand-icon" aria-hidden="true">◈</div>
+      <h1>Operations Desk</h1>
+      <p>Sign in to the MX-240 maintenance demo.</p>
+      <form id="login-form" class="stack">
+        <label>Account<select name="username">
+          <option value="operator">Operator</option>
+          <option value="maintenance">Maintenance reviewer</option>
+          <option value="quality">Quality reviewer</option>
+          <option value="hse">HSE reviewer</option>
+          <option value="specialist">Specialist reviewer</option>
+          <option value="admin">Admin</option>
+        </select></label>
+        <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+      <p class="muted" id="login-error" role="alert"></p>
+    </section>
+  </main>
+
+  <div id="workspace" class="shell" hidden>
+    <header class="topbar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">◈</span><span>Operations Desk</span></div>
+      <nav aria-label="Workspace">
+        <button data-view="operator">Operator</button>
+        <button data-view="trace" hidden>Technical</button>
+        <button data-view="admin" hidden>Admin</button>
+      </nav>
+      <div class="account"><span id="account-name"></span><button class="quiet" id="sign-out">Sign out</button></div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="sidebar-top">
+          <span id="history-title">Recent requests</span>
+          <button class="icon-button" id="new-run" aria-label="New request" title="New request">+</button>
+        </div>
+        <div id="history" class="history"></div>
+        <div class="model-state" aria-live="polite"><span id="model-dot"></span><span id="model-state">Checking Ollama</span></div>
+      </aside>
+
+      <main class="main-panel">
+        <p id="error" class="notice error" role="alert" hidden></p>
+        <section id="operator-view" class="view">
+          <div class="intro" id="operator-intro">
+            <p class="eyebrow">MX-240 maintenance demo</p>
+            <h1>Ask about an asset</h1>
+            <p>Find what was recorded, check the source, or send a request to a reviewer.</p>
+            <div class="examples" id="examples"></div>
+          </div>
+          <div id="operator-result" aria-live="polite"></div>
+          <form class="composer" id="ask-form">
+            <label for="question">Operator request</label>
+            <div class="compose-row">
+              <textarea id="question" placeholder="Ask a question or request a demo action…" rows="2" maxlength="1200" required></textarea>
+              <button class="primary" type="submit" id="send">Send <span aria-hidden="true">↑</span></button>
+            </div>
+          </form>
+        </section>
+
+        <section id="trace-view" class="view" hidden>
+          <div class="page-title"><p class="eyebrow">Run history and reviews</p><h1>Technical trace</h1></div>
+          <div id="trace-result"><p class="muted">Select a request from the history to inspect its stages.</p></div>
+        </section>
+
+        <section id="admin-view" class="view" hidden>
+          <div class="page-title"><p class="eyebrow">Business configuration</p><h1>Admin</h1></div>
+          <div class="admin-grid">
+            <section class="card">
+              <h2>Upload documents</h2>
+              <form id="upload-form" class="stack">
+                <label>Files<input name="files" type="file" accept=".pdf,.csv,.json" multiple required></label>
+                <label>Source type<select name="kind" id="upload-kinds"></select></label>
+                <label>Collection<input name="collection" maxlength="64" placeholder="MX-240 demo" value="MX-240 demo" required></label>
+                <button class="primary" type="submit">Queue for indexing</button>
+              </form>
+              <p id="upload-status" class="muted" aria-live="polite"></p>
+            </section>
+            <section class="card"><h2>Indexed corpus</h2><div id="corpus-stats"></div></section>
+          </div>
+          <section class="card catalog">
+            <h2>Document catalog</h2><div id="documents"></div><div id="document-detail"></div>
+          </section>
+          <section class="card">
+            <h2>Permissions and review rules</h2>
+            <form id="policy-form" class="stack">
+              <div id="policy-fields"></div>
+              <button class="primary">Save policy</button>
+              <p id="policy-status" class="muted" aria-live="polite"></p>
+            </form>
+          </section>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

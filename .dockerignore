@@ -1,0 +1,7 @@
+*
+!prototype/
+!prototype/**
+prototype/**/__pycache__/
+!data/
+!data/storkmind/
+!data/storkmind/*.pdf

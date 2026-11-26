@@ -1,6 +1,90 @@
 # EIT_RAG
 Proof of concept RAG system for checking StorkMind Storkagent. Developed for Experts in Transformative Teams course.
 
+## Operations Desk prototype
+
+Start the app and its local Ollama service from this checkout:
+
+```sh
+docker compose up --build
+```
+
+Open [Operations Desk](http://127.0.0.1:8080). First start pulls Qwen3.5 4B, Laya,
+and EmbeddingGemma 2 270M, then indexes the bundled MX-240 PDFs. The model indicator
+shows startup progress. Model downloads, uploads, chat runs, reviews, and the demo
+ticket register persist in Docker volumes.
+
+For an NVIDIA host with Docker GPU support:
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml up --build
+```
+
+| Account | Demo password | Access |
+| --- | --- | --- |
+| `operator` | `demo-operator` | Operator view and own requests |
+| `maintenance` | `demo-maintenance` | Maintenance reviews and trace |
+| `quality` | `demo-quality` | Quality reviews and trace |
+| `hse` | `demo-hse` | HSE reviews and trace |
+| `specialist` | `demo-specialist` | Specialist reviews and trace |
+| `admin` | `demo-admin` | All traces, reviews, documents, and policy |
+
+The app binds to localhost. The accounts are fixed demo roles. Change their
+passwords with the corresponding `DEMO_<ACCOUNT>_PASSWORD` Compose variables.
+Use separate browser profiles to keep an operator and a reviewer signed in at
+the same time. Set `EIT_RAG_PORT` if port 8080 is already in use.
+
+### Demo walkthrough
+
+1. As **Operator**, use **Installed filter**. Check that the answer cites the
+   work order for the temporary FR-22B installation. The filter procedure
+   describes the specified FR-22A.
+2. Try **Missing reading**. The work order leaves the coolant flow field blank.
+   The app should expose the gap or hold the case for review.
+3. Try **Restart review**, then sign in as **HSE** and find it in **Technical**.
+   Open the retrieved sources, classification and gate events. The HSE note
+   records the review in the app. Plant sign-off stays with the responsible people.
+4. As **Operator**, submit **Demo ticket**. In **Technical**, approve it as the
+   assigned reviewer or as **Admin**. Then ask the operator view to find tickets
+   for MX-240-A and check the new ticket number.
+5. In **Admin**, upload a document or dataset. PDF inputs need an extractable text
+   layer. CSV needs a header. JSON accepts one object or an array of objects.
+   Files can be up to 10 MiB. Browse the indexed passages and grant document access
+   under **Permissions and review rules**. New collections start with admin access.
+   Reviewers need access to a run's source collections to open its trace.
+
+### Verification and storage
+
+- Qwen runs with Ollama's thinking mode enabled and returns structured intents
+  and cited claims. The app logs the resulting proposals and backend decisions.
+- The retrieval service carries over page-local overlapping chunks and SQLite
+  cosine ranking. It indexes original demo files and uploads with Ollama's
+  EmbeddingGemma 2. The CLI index below remains a separate database.
+- Laya uses Ollama's English typed decision API. Short passages are checked
+  individually, with a combined excerpt check and exact-quote verification for
+  generated claims. Use English for the demo. Classifier confidence is a routing
+  score and the initial threshold of 0.80 is a configurable demo setting.
+- Tool permissions are enforced server-side. The demo tools search or create
+  local tickets. Write approval, ticket creation, and their audit event share a
+  SQLite transaction. Technical trace access follows the reviewer assignment
+  and source collection permissions.
+
+### Development checks
+
+The app uses Python 3.13+ and Poppler's `pdftotext`. To check the application
+rules and Ollama request formats without downloading models:
+
+```sh
+python3 -m unittest discover -s tests -v
+docker compose config --quiet
+```
+
+For a live run, use Compose and the walkthrough above. Existing Ollama installations
+can also run the app directly after pulling the three models. Run
+`python3 -m prototype.server` from this directory and set `OLLAMA_URL` if needed.
+
+## Original retrieval CLI
+
 Process PDFs from the repository directory:
 
 ```sh
