@@ -1,5 +1,5 @@
 x-model-environment: &model-environment
-  GENERATOR_MODEL: ${GENERATOR_MODEL:-qwen3.5:4b}
+  GENERATOR_MODEL: ${GENERATOR_MODEL:-qwen3.5:4b-q4_K_M}
   VERIFIER_MODEL: ${VERIFIER_MODEL:-laya:421m-english-bf16}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma-2:270m-q8_0-text}
 

@@ -12,8 +12,9 @@ docker compose up --build
 Open the [document workspace](http://127.0.0.1:8080/) for a study using uploaded
 documents. Open the [workplace demo](http://127.0.0.1:8080/demo) for the fictional
 MX-240 work cells. The two workspaces have separate search corpora, request
-histories, and review queues. First start pulls Qwen3.5 4B, Laya, and EmbeddingGemma
-2 270M, then indexes the bundled MX-240 PDFs for the demo. Model downloads, uploads,
+histories, and review queues. First start pulls Qwen3.5 4B with 4-bit weights
+(`qwen3.5:4b-q4_K_M`), Laya, and EmbeddingGemma 2 270M, then indexes the bundled
+MX-240 PDFs for the demo. Model downloads, uploads,
 runs, reviews, and simulated workplace changes persist in Docker volumes.
 
 If the app is still waiting for models, inspect the pull service and the Ollama
