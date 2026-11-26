@@ -36,7 +36,7 @@ class ScriptedOllama:
             label = "insufficient"
         return {"label": label, "confidence": 0.96, "input_tokens": 150, "model": "scripted-laya"}
 
-    def chat(self, system, state, schema):
+    def chat(self, system, state, schema, *, think=True, tokens=4096):
         if "request" in state:
             request = state["request"].lower()
             intent = "question"
@@ -51,7 +51,7 @@ class ScriptedOllama:
             elif "find tickets" in request:
                 intent = "find_tickets"
             return {"intent": intent, "team": "Maintenance", "asset": "MX-240-A",
-                    "summary": "Verify the coolant flow field"}, {"thinking_requested": True}
+                    "summary": "Verify the coolant flow field"}, {"thinking_requested": think}
         source = next(source for source in state["evidence"] if "FR-22B" in source["text"])
         return {"claims": [{"text": "FR-22B was installed as a temporary replacement.",
                             "quote": "FR-22B installed as temporary replacement", "source": source["id"]}]}, {}
@@ -240,6 +240,17 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(board["machines"][0]["quality"], "On hold")
         self.assertEqual(board["machines"][0]["state"], "Stopped")
 
+    def test_explicit_inspection_goes_to_review_without_model_calls(self):
+        question = "Schedule a maintenance inspection for MX-240-A to check the coolant flow field."
+        with patch.object(self.models, "chat", side_effect=AssertionError("Unexpected chat")), \
+             patch.object(self.models, "embed", side_effect=AssertionError("Unexpected embedding")), \
+             patch.object(self.models, "decide", side_effect=AssertionError("Unexpected decision")):
+            run = self.run_case(question)
+        self.assertEqual((run["status"], run["team"]), ("review", "Maintenance"))
+        self.assertEqual(run["proposal"]["summary"], "check the coolant flow field")
+        self.assertTrue(any(event["stage"] == "Action handoff" for event in run["events"]))
+        self.assertNotIn("workplace_change", run)
+
     def test_live_progress_persists_without_waiting_for_the_model(self):
         run = agent.new_run("operator", "Which filter was installed on MX-240-A?")
         operator = self.login("operator")
@@ -248,12 +259,12 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(queued["progress"]["stage"], "queued")
         original = self.models.chat
 
-        def inspect(system, state, schema):
+        def inspect(system, state, schema, **options):
             _, live, _ = request("GET", path, token=operator)
             self.assertEqual(live["progress"]["stage"], "intent")
             self.assertEqual(live["status"], "running")
             self.assertNotIn("events", live)
-            return original(system, state, schema)
+            return original(system, state, schema, **options)
 
         with patch.object(self.models, "chat", side_effect=inspect):
             agent.execute_request(run, self.models)
@@ -264,11 +275,16 @@ class PrototypeTest(unittest.TestCase):
         ollama = Ollama()
         with patch.object(ollama, "request", return_value={
             "message": {"content": '{"claims":[]}', "thinking": "trace"}, "eval_count": 5,
+            "load_duration": 1_500_000_000,
         }) as call:
             value, metrics = ollama.chat("system", {}, agent.ANSWER_SCHEMA)
             self.assertEqual(value, {"claims": []})
             self.assertTrue(call.call_args.args[1]["think"])
             self.assertTrue(metrics["thinking_returned"])
+            self.assertEqual(metrics["load_duration_ms"], 1500)
+            ollama.chat("system", {}, agent.INTENT_SCHEMA, think=False, tokens=384)
+            self.assertFalse(call.call_args.args[1]["think"])
+            self.assertEqual(call.call_args.args[1]["options"]["num_predict"], 384)
         with patch.object(ollama, "request", return_value={
             "answers": {"evidence": {"choice": "supports", "confidence": 0.91}},
         }) as call:

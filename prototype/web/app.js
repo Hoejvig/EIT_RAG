@@ -299,8 +299,9 @@ function renderWorkplace(snapshot) {
 
 const explanations = {
   Request: "The request is stored with its account and workspace so each later decision can be audited.",
-  Intent: "Qwen proposes a structured intent and review team. The final route applies explicit safety and tool-team rules.",
+  Intent: "Explicit inspection commands can be matched directly. Other requests use Qwen to propose an intent and review team. The backend applies safety and tool-team rules.",
   "Tool policy": "The backend checks workspace, role, tool enablement and approval before allowing tool execution.",
+  "Action handoff": "The reviewer receives the requested asset and action. Document retrieval, drafting and citation checks apply to factual answers.",
   Retrieval: "The query embedding is compared only to indexed passages the role can read in this workspace. Similarity ranks results.",
   "Laya evidence check": "Laya classifies each passage and can check a combined excerpt. Scores measure classifier confidence.",
   "Evidence decision": "The backend compares classifications with the configured threshold and selects the evidence sent to generation.",
@@ -330,7 +331,7 @@ const pipelineGroups = [
   ["Evidence", ["Laya evidence check", "Evidence decision"], ["evidence"]],
   ["Draft", ["Qwen generation"], ["generation"]],
   ["Verify", ["Claim verification"], ["verification"]],
-  ["Decision", ["Decision", "Model error"], []],
+  ["Decision", ["Decision", "Action handoff", "Model error"], []],
   ["Review", ["Human review"], []],
   ["Tool", ["Tool result"], ["tool"]],
 ];
@@ -375,8 +376,8 @@ function traceStage(step, index) {
   if (step.stage === "Intent") {
     const proposed = details.model_proposal ?? details.proposal ?? {};
     const effective = details.effective_proposal ?? proposed;
-    body.append(facts([["Model", details.model], ["Proposed intent", proposed.intent],
-      ["Proposed team", proposed.team], ["Model’s stated reason", proposed.reason],
+    body.append(facts([["Route", details.router], ["Model", details.model], ["Proposed intent", proposed.intent],
+      ["Proposed team", proposed.team], ["Model’s stated reason", proposed.reason], ["Matched command", details.router ? effective.reason : ""],
       ["Effective intent", effective.intent], ["Effective team", effective.team],
       ["Policy", details.policy_override ?? details.team_policy],
       ["Tokens in / out", details.input_tokens == null ? "" : details.input_tokens + " / " + details.output_tokens]]));
@@ -391,6 +392,15 @@ function traceStage(step, index) {
     body.append(facts([["Result", details.verdict], ["Rule", details.rule?.replaceAll("_", " ")],
       ["Review team", details.team], ["Threshold", details.threshold],
       ["Passages passed to generation", details.selected_sources?.length]]));
+  }
+  if (step.stage === "Action handoff") {
+    body.append(facts([["Approval", details.authorization], ["Inputs", details.evidence],
+      ["Stages skipped", details.skipped?.join(", ")]]));
+  }
+  if (step.stage === "Intent" || step.stage === "Qwen generation") {
+    const timing = [["Model loading", details.load_duration_ms], ["Prompt evaluation", details.prompt_eval_duration_ms],
+      ["Output generation", details.eval_duration_ms]].filter(([, value]) => value != null);
+    if (timing.length) body.append(facts(timing.map(([name, value]) => [name, value.toLocaleString() + " ms"])));
   }
   if (step.stage === "Claim verification") {
     for (const check of details.checks) body.append(decisionRow(check.claim?.text ?? "Draft claim", check, details.threshold));

@@ -53,11 +53,11 @@ class Ollama:
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise ModelError("Ollama returned invalid embeddings.") from error
 
-    def chat(self, system, state, schema):
+    def chat(self, system, state, schema, *, think=True, tokens=4096):
         response = self.request(
             "/api/chat",
-            {"model": self.generator, "think": True, "stream": False, "format": schema,
-             "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 4096},
+            {"model": self.generator, "think": think, "stream": False, "format": schema,
+             "options": {"temperature": 0, "num_ctx": 8192, "num_predict": tokens},
              "messages": [{"role": "system", "content": system},
                           {"role": "user", "content": json.dumps(state, ensure_ascii=False)}]},
         )
@@ -69,11 +69,15 @@ class Ollama:
             raise ModelError("Qwen did not return the required structured response.") from error
         metrics = {
             "model": self.generator,
-            "thinking_requested": True,
+            "thinking_requested": think,
             "thinking_returned": bool(response["message"].get("thinking")),
             "input_tokens": response.get("prompt_eval_count"),
             "output_tokens": response.get("eval_count"),
         }
+        for field in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration"):
+            duration = response.get(field)
+            if isinstance(duration, (int, float)):
+                metrics[field + "_ms"] = round(duration / 1_000_000)
         return value, metrics
 
     def decide(self, state, instructions, criteria):

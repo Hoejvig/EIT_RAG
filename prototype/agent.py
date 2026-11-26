@@ -12,6 +12,10 @@ from .ollama import ModelError
 
 INTENTS = ("question", "investigate", "safety", "unclear", *store.TOOLS)
 WRITE_TEAMS = {"schedule_inspection": "Maintenance", "place_quality_hold": "Quality"}
+INSPECTION_COMMAND = re.compile(
+    r"(?:please\s+)?schedule (?:a )?maintenance inspection for "
+    r"(?P<asset>MX-240-[AB])\s+to\s+(?P<summary>[^.!?\n]{1,240})[.!]?", re.I
+)
 GATE_REASONS = {
     "supported": "At least one passage or the combined excerpts met the support threshold.",
     "conflicting": "Laya flagged conflicting records. A reviewer must interpret them.",
@@ -242,7 +246,7 @@ def classify(question, ollama):
         "For workplace actions use the literal asset ID and a short reason copied from the request. "
         "Provide a one-sentence reason for the chosen route and team based on the operator's words. "
         "Use empty strings for unknown fields. Never infer a machine state or invent parameters.",
-        {"request": question}, INTENT_SCHEMA,
+        {"request": question}, INTENT_SCHEMA, think=False, tokens=384,
     )
     if (proposal.get("intent") not in INTENTS or proposal.get("team") not in store.TEAMS
             or not isinstance(proposal.get("asset"), str) or len(proposal["asset"]) > 100
@@ -259,6 +263,16 @@ def action_arguments(proposal, question):
     if not asset or asset.casefold() not in question.casefold() or not summary:
         raise ValueError("Provide the asset ID and what should be recorded.")
     return asset, summary
+
+
+def inspection_command(question, mode):
+    if mode != "demo" or SAFETY_REQUEST.search(question):
+        return None
+    match = INSPECTION_COMMAND.fullmatch(question)
+    if match is None:
+        return None
+    return {"intent": "schedule_inspection", "team": "Maintenance", **match.groupdict(),
+            "reason": "The request explicitly schedules an inspection and names a simulated asset."}
 
 
 def execute_request(run, ollama):
@@ -279,8 +293,12 @@ def run_pipeline(run, ollama):
     started = time.monotonic()
     question = run["question"]
     progress(run, "intent", "Identifying the request and who should handle it")
-    proposal, metrics = classify(question, ollama)
-    proposed = dict(proposal)
+    direct = inspection_command(question, run["mode"])
+    if direct:
+        proposal, proposed, metrics = direct, None, {"router": "explicit inspection command"}
+    else:
+        proposal, metrics = classify(question, ollama)
+        proposed = dict(proposal)
     if SAFETY_REQUEST.search(question):
         proposal.update(intent="safety", team="HSE", asset="", summary="")
         metrics["policy_override"] = "Request contains a machine-operation or safety term"
@@ -305,6 +323,17 @@ def run_pipeline(run, ollama):
             return finish(run, "blocked", message, "tool_permission")
         if store.TOOLS[intent][1] == "read":
             return read_request(run, role, tool, proposal)
+        try:
+            asset, _ = action_arguments(proposal, question)
+            if intent != "create_ticket" and not workplace.available_asset(asset.upper()):
+                raise ValueError("Choose a simulated asset: MX-240-A or MX-240-B.")
+        except ValueError as error:
+            return finish(run, "insufficient", str(error), "missing_arguments")
+        event(run, "Action handoff", "Validated the action arguments for human review",
+              {"authorization": "Reviewer approval is required before the workplace can change.",
+               "evidence": "This command asks to record an action. Its arguments come from the operator request.",
+               "skipped": ["Document retrieval", "Laya evidence check", "Qwen generation", "Claim verification"]})
+        return handover(run, f"{team} will review the proposed workplace action.", "write_approval", team)
 
     started = time.monotonic()
     progress(run, "retrieval", "Searching the documents this workspace can access")
@@ -320,14 +349,6 @@ def run_pipeline(run, ollama):
     if intent == "safety":
         return handover(run, "HSE review requested for this machine-operation or safety question.",
                         "safety_review", "HSE")
-    if tool and store.TOOLS[intent][1] == "write":
-        try:
-            asset, _ = action_arguments(proposal, question)
-            if intent != "create_ticket" and not workplace.available_asset(asset.upper()):
-                raise ValueError("Choose a simulated asset: MX-240-A or MX-240-B.")
-        except ValueError as error:
-            return finish(run, "insufficient", str(error), "missing_arguments")
-        return handover(run, f"{team} will review the proposed workplace action.", "write_approval", team)
     if intent == "unclear":
         return handover(run, "A specialist will check what this request needs.", "unclear_intent")
     if verdict == "conflicting":

@@ -103,10 +103,17 @@ the same time. Set `EIT_RAG_PORT` if port 8080 is already in use.
    Rejections leave the record as it was. **Restart review** goes to **HSE** and
    records a reviewer response. Plant sign-off stays with the responsible people.
 
+An explicit inspection command such as “Schedule a maintenance inspection for
+MX-240-A to check the coolant flow field.” goes directly through argument and
+permission checks to Maintenance review. The reviewer sees the proposed asset
+and the operator's reason. **Installed filter** exercises the draft and
+citation-verification stages when Laya finds sufficient evidence.
+
 ### Verification and storage
 
-- Qwen runs with Ollama's thinking mode enabled and returns structured intents
-  and cited claims. The app logs the resulting proposals and backend decisions.
+- Qwen uses thinking mode for cited answers and a short structured response for
+  intent routing. The trace logs the proposals, backend decisions, and reported
+  model loading and generation times.
 - The retrieval service carries over page-local overlapping chunks and SQLite
   cosine ranking. It indexes original demo files and uploads with Ollama's
   EmbeddingGemma 2. The CLI index below remains a separate database.
