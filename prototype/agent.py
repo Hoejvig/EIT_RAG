@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from . import retrieval, store, workplace
+from . import record_fields, retrieval, store, workplace
 from .ollama import ModelError, StructuredOutputError
 
 INTENTS = ("question", "investigate", "safety", "unclear", *(name for name in store.TOOLS if name != "start_machine"))
@@ -26,6 +26,7 @@ START_COMMAND = re.compile(
 GATE_REASONS = {
     "supported": "Laya found plausible support. The draft stays private until each claim passes verification.",
     "conflicting": "A Laya conflict check met the confidence threshold. A reviewer must interpret the evidence.",
+    "possible_conflict": "Laya found a plausible disagreement across the retrieved records.",
     "insufficient": "No passage was available, or all checks found an evidence gap above the threshold.",
     "uncertain": "The checks did not establish sufficient support or a clear gap above the threshold.",
 }
@@ -184,7 +185,7 @@ def evidence_gate(run, ollama, threshold, draft_threshold):
     if any(verdict["label"] == "conflicting" for verdict in decisive):
         return "conflicting", []
     if combined and choice_passes(combined, "conflicting", draft_threshold):
-        return "uncertain", []
+        return "possible_conflict", []
     # Laya decides whether to draft. Keep the shortlist intact so a false
     # negative on one passage cannot hide the best quote from the generator.
     if any(verdict["allows_draft"] for verdict in verdicts):
@@ -372,6 +373,11 @@ def run_pipeline(run, ollama):
         return handover(run, "A specialist will check what this request needs.", "unclear_intent")
     if verdict == "conflicting":
         return handover(run, "The retrieved evidence may conflict. Review requested.", "conflicting_evidence", team)
+    if verdict == "possible_conflict":
+        return handover(run, "The retrieved evidence may conflict. Review requested.", "uncertain_evidence", team)
+    fact = record_fields.verify(question, run["mode"], role, policy, ollama.embedding)
+    if fact is not None:
+        return finish_recorded_fact(run, ollama, fact, team, policy["publish_threshold"])
     if verdict == "uncertain":
         return handover(run, "The evidence check was inconclusive. Review requested.", "uncertain_evidence", team)
     if verdict == "insufficient":
@@ -390,8 +396,10 @@ def run_pipeline(run, ollama):
         "values, infer approvals, or authorize an action. For one factual lookup use one claim. "
         "Return an empty list if you cannot cite the answer."
     )
+    citations = {str(index): source for index, source in enumerate(evidence, 1)}
     draft_inputs = {"question": question, "evidence": [
-        {key: source[key] for key in ("id", "kind", "name", "text")} for source in evidence
+        {"id": alias, "kind": source["kind"], "name": source["name"], "text": source["text"]}
+        for alias, source in citations.items()
     ]}
     try:
         draft, metrics = ollama.chat(instructions, draft_inputs, ANSWER_SCHEMA, tokens=512)
@@ -399,6 +407,16 @@ def run_pipeline(run, ollama):
         draft, metrics = ollama.chat(instructions, draft_inputs, ANSWER_SCHEMA, think=False, tokens=384)
         metrics["retry_reason"] = "Thinking call did not return a complete structured draft within the budget."
     claims = draft.get("claims")
+    if isinstance(claims, list):
+        for claim in claims:
+            if isinstance(claim, dict) and isinstance(claim.get("source"), str):
+                match = citations.get(claim["source"])
+                if match is None:
+                    by_name = [source for source in evidence if source["name"] == claim["source"]
+                               and isinstance(claim.get("quote"), str) and claim["quote"] in source["text"]]
+                    match = by_name[0] if len(by_name) == 1 else None
+                if match:
+                    claim["source"] = match["id"]
     event(run, "Qwen generation", "Drafted claims from selected evidence",
           {**metrics, "question": question, "source_ids": [source["id"] for source in evidence],
            "draft": draft}, started)
@@ -416,6 +434,51 @@ def run_pipeline(run, ollama):
         return handover(run, "One or more drafted claims need a human evidence check.", "claim_verification", team)
     run["claims"] = accepted
     return finish(run, "answered", "Answer from the retrieved records.", "cited_answer")
+
+
+def finish_recorded_fact(run, ollama, fact, team, threshold):
+    started = time.monotonic()
+    progress(run, "verification", "Checking the exact work-order field")
+    existing = {source["id"] for source in run["sources"]}
+    if fact.get("conflict"):
+        for match in fact["matches"]:
+            source = match["source"]
+            if source["id"] not in existing:
+                source["flags"] = source_flags(source["text"])
+                run["sources"].append(source)
+                existing.add(source["id"])
+        event(run, "Recorded field verification", "Work orders disagree on the recorded value", fact, started)
+        return handover(run, "The work orders record different values. Review requested.", "recorded_field_conflict", team)
+
+    source = fact["source"]
+    if source["id"] not in existing:
+        source["flags"] = source_flags(source["text"])
+        run["sources"].append(source)
+    value = fact["value"]
+    blank = value.casefold() == "required field blank"
+    if fact["field"] == "Installed filter":
+        statement = f"The work order records {value} as the installed filter."
+    elif blank:
+        statement = "The work order leaves the calibrated coolant flow field blank."
+    else:
+        statement = f"The work order records a coolant flow of {value}."
+    claim = {"text": statement, "source": source["id"], "quote": fact["quote"],
+             "verification": {"method": "exact_work_order_field"}}
+    # The exact-field rule verifies the literal relation and asset independently.
+    # Keep the Laya judgment available as a separate signal in the trace.
+    try:
+        _, checks = verify_claims(ollama, run["question"], [claim], [source], threshold)
+    except ModelError as error:
+        checks = [{"label": "Model unavailable", "reason": str(error)}]
+    if isinstance(support := (checks[0].get("probabilities") or {}).get("supports"), (int, float)):
+        claim["verification"]["advisory_support"] = support
+    event(run, "Recorded field verification", "Verified the work-order field and asset",
+          {"field": fact["field"], "asset": fact["asset"], "value": value,
+           "source": source["id"], "quote": fact["quote"], "laya": checks}, started)
+    run["claims"] = [claim]
+    if blank:
+        return finish(run, "insufficient", "No calibrated coolant flow was recorded.", "recorded_blank")
+    return finish(run, "answered", "Answer from the work order.", "recorded_field")
 
 
 def read_request(run, role, tool, proposal):

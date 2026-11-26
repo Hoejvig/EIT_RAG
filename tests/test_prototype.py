@@ -111,7 +111,7 @@ class PrototypeTest(unittest.TestCase):
         return headers.split(b"eit_session=", 1)[1].split(b";", 1)[0].decode()
 
     def test_actual_part_over_higher_ranked_procedure(self):
-        run = self.run_case("Which filter was installed on MX-240-A?")
+        run = self.run_case("Identify the filter fitted to MX-240-A.")
         self.assertEqual(run["sources"][0]["kind"], "Procedure")
         self.assertEqual(run["status"], "answered")
         self.assertIn("FR-22B", run["claims"][0]["text"])
@@ -125,6 +125,40 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(run["status"], "insufficient")
         self.assertFalse(run["claims"])
         self.assertTrue(any(source["flags"] for source in run["sources"]))
+
+    def test_exact_work_order_answers_and_blank_record(self):
+        def live_style_scores(state, instructions, criteria):
+            if criteria is agent.CLAIM_LABELS:
+                return {"label": "unsupported", "confidence": 0.15, "input_tokens": 113,
+                        "probabilities": {"supports": 0.424, "unsupported": 0.576}}
+            return {"label": "supports", "confidence": 0.2, "input_tokens": 105,
+                    "probabilities": {"supports": 0.62, "insufficient": 0.3, "conflicting": 0.08}}
+
+        with patch.object(self.models, "decide", side_effect=live_style_scores):
+            for question in ("Which filter was installed on MX-240-A?",
+                             "According to work order WO-2026-1048, what was the replacement filter actually installed on MX-240-A?"):
+                run = self.run_case(question)
+                self.assertEqual(run["status"], "answered")
+                claim, = run["claims"]
+                self.assertIn("FR-22B", claim["text"])
+                self.assertIn("FR-22B", claim["quote"])
+                self.assertEqual(claim["verification"]["advisory_support"], 0.424)
+                self.assertTrue(any(source["id"] == claim["source"] and source["kind"] == "Work order"
+                                    for source in run["sources"]))
+                self.assertFalse(any(event["stage"] == "Qwen generation" for event in run["events"]))
+            blank = self.run_case("What calibrated coolant flow was recorded after the filter change on MX-240-A?")
+        self.assertEqual(blank["status"], "insufficient")
+        self.assertEqual(blank["events"][-1]["details"]["rule"], "recorded_blank")
+        self.assertIn("Required field blank", blank["claims"][0]["quote"])
+
+    def test_exact_work_order_rejects_conflicting_recorded_values(self):
+        competitor = store.enqueue("example-work-order.csv", "Work order", store.DEMO_COLLECTION,
+                                   b"asset,record\nMX-240-A,Installed filter FR-99Z\n")
+        store.index_document(competitor["id"], self.models)
+        run = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual(run["status"], "review")
+        self.assertEqual(run["events"][-1]["details"]["rule"], "recorded_field_conflict")
+        self.assertFalse(run["claims"])
 
     def test_low_confidence_conflict_yields_to_supported_work_order(self):
         decide = self.models.decide
@@ -147,7 +181,7 @@ class PrototypeTest(unittest.TestCase):
             with self.subTest(confidence=confidence), patch.object(self.models, "decide", return_value={
                 "label": "conflicting", "confidence": confidence, "input_tokens": 150,
             }):
-                run = self.run_case("Which filter was installed on MX-240-A?")
+                run = self.run_case("Identify the filter fitted to MX-240-A.")
                 self.assertEqual(run["status"], "review")
                 self.assertEqual(run["events"][-1]["details"]["rule"], rule)
                 self.assertFalse(run["claims"])
@@ -168,7 +202,7 @@ class PrototypeTest(unittest.TestCase):
             return result
 
         with patch.object(self.models, "decide", side_effect=score_evidence):
-            run = self.run_case("Which filter was installed on MX-240-A?")
+            run = self.run_case("Identify the filter fitted to MX-240-A.")
         self.assertEqual(run["events"][-1]["details"]["rule"], "claim_verification")
         self.assertFalse(run["claims"])
         operator = self.login("operator")
@@ -180,7 +214,7 @@ class PrototypeTest(unittest.TestCase):
         self.assertNotIn("input", verification["checks"][0])
         claim_probability = 0.91
         with patch.object(self.models, "decide", side_effect=score_evidence):
-            verified = self.run_case("Which filter was installed on MX-240-A?")
+            verified = self.run_case("Identify the filter fitted to MX-240-A.")
         self.assertEqual(verified["status"], "answered")
         self.assertIn("FR-22B", verified["claims"][0]["text"])
         self.assertEqual(verified["claims"][0]["verification"]["probability"], 0.91)
@@ -228,7 +262,7 @@ class PrototypeTest(unittest.TestCase):
 
         with patch.object(self.models, "decide", side_effect=misclassify), \
              patch.object(self.models, "chat", side_effect=draft):
-            run = self.run_case("Which filter was installed on MX-240-A?")
+            run = self.run_case("Identify the filter fitted to MX-240-A.")
         self.assertEqual(drafts, [(True, 512), (False, 384)])
         self.assertEqual(run["status"], "answered")
         self.assertIn("FR-22B", run["claims"][0]["text"])
@@ -261,7 +295,7 @@ class PrototypeTest(unittest.TestCase):
         with patch.object(self.models, "decide", return_value={
             "label": "supports", "confidence": 0.51, "input_tokens": 100,
         }):
-            run = self.run_case("Which filter was installed on MX-240-A?")
+            run = self.run_case("Identify the filter fitted to MX-240-A.")
         self.assertEqual(run["status"], "review")
         self.assertEqual(run["events"][-1]["details"]["rule"], "uncertain_evidence")
         source = run["sources"][0]

@@ -219,6 +219,11 @@ function renderOperator(run) {
     if (source) {
       const block = el("div", "claim", el("p", "", claim.text));
       const score = claim.verification;
+      if (score?.method === "exact_work_order_field") {
+        const advisory = typeof score.advisory_support === "number"
+          ? " · Laya support " + Math.round(score.advisory_support * 100) + "% (advisory)" : "";
+        block.append(el("small", "muted", "Verified against the exact work-order field" + advisory));
+      }
       if (typeof score?.confidence === "number") {
         block.append(el("small", "muted",
           typeof score.probability === "number"
@@ -323,6 +328,7 @@ const explanations = {
   "Evidence decision": "A lower support threshold allows a private draft. Confirmed conflicts go to review, and each draft claim must pass the final citation gate before release.",
   "Qwen generation": "Qwen drafts claims with a source ID and exact quote for each one.",
   "Claim verification": "The backend locates each quote in its source. Laya checks whether the quote supports the claim and answers the question.",
+  "Recorded field verification": "The backend checks the literal field and asset across work orders. The Laya score is shown separately.",
   Decision: "The backend applies the final gate. A review case carries the proposed route and the evidence collected so far.",
   "Human review": "The reviewer’s decision and note are recorded under their account.",
   "Tool result": "The tool returned data from the simulated workplace or recorded a change after approval.",
@@ -350,7 +356,7 @@ const pipelineGroups = [
   ["Retrieve", ["Retrieval"], ["retrieval"]],
   ["Evidence", ["Laya evidence check", "Evidence decision"], ["evidence"]],
   ["Draft", ["Qwen generation"], ["generation"]],
-  ["Verify", ["Claim verification"], ["verification"]],
+  ["Verify", ["Claim verification", "Recorded field verification"], ["verification"]],
   ["Decision", ["Decision", "Action handoff", "Model error"], []],
   ["Review", ["Human review"], []],
   ["Tool", ["Tool result"], ["tool"]],
@@ -425,6 +431,11 @@ function traceStage(step, index) {
   if (step.stage === "Claim verification") {
     for (const check of details.checks) body.append(decisionRow(check.claim?.text ?? "Draft claim", check, details.threshold,
       details.threshold_metric === "support_probability" ? "Required support probability" : "Threshold"));
+  }
+  if (step.stage === "Recorded field verification") {
+    body.append(facts([["Asset", details.asset], ["Field", details.field], ["Recorded value", details.value],
+      ["Exact quote", details.quote], ["Work orders disagree", details.conflict ? "Yes" : ""]]));
+    for (const check of details.laya ?? []) body.append(decisionRow("Laya check", check));
   }
   if (step.stage === "Qwen generation") {
     if (details.retry_reason) body.append(el("p", "trace-explanation", details.retry_reason));

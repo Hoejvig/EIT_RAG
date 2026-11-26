@@ -130,6 +130,12 @@ citation-verification stages when Laya finds sufficient evidence.
   Draft and release decisions also require the selected label to lead the
   next choice by 0.10. These are initial demo settings. Measure them against
   labeled examples from the study before treating them as calibrated.
+- The demo's installed-filter and calibrated-coolant questions also check
+  explicit fields in indexed work orders associated with the requested asset.
+  A literal field can be cited directly, including a recorded blank.
+  Different values across relevant records go to review. For these direct
+  lookups, the trace distinguishes the exact-field check from Laya's advisory
+  score. Other document answers use the draft and Laya release gate.
 - Tool permissions are enforced server-side. The demo reads machine status and
   searches tickets, and can propose a ticket, inspection, or quality hold.
   Approval, its workplace change, and the audit event share a SQLite transaction.
