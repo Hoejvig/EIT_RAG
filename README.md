@@ -100,8 +100,10 @@ the same time. Set `EIT_RAG_PORT` if port 8080 is already in use.
    **Maintenance** or **Quality** reviewer, or as **Admin**. Inspect the
    evidence and proposed action, then approve or reject with a note.
 4. Watch the workplace's machine record and activity log update after approval.
-   Rejections leave the record as it was. **Restart review** goes to **HSE** and
-   records a reviewer response. Plant sign-off stays with the responsible people.
+   An approved ticket shows its ID and increments the machine's ticket count.
+   **Start simulated machine** changes its state to **Running** after HSE approval,
+   provided the simulated machine has no open quality hold. **Restart review**
+   records an HSE response for a readiness question.
 
 An explicit inspection command such as “Schedule a maintenance inspection for
 MX-240-A to check the coolant flow field.” goes directly through argument and
@@ -119,8 +121,9 @@ citation-verification stages when Laya finds sufficient evidence.
   EmbeddingGemma 2. The CLI index below remains a separate database.
 - Laya uses Ollama's English typed decision API. Short passages are checked
   individually, with a combined excerpt check and exact-quote verification for
-  generated claims. Use English for the demo. Classifier confidence is a routing
-  score and the initial threshold of 0.80 is a configurable demo setting.
+  generated claims. Each verified claim shows Laya's citation confidence and
+  the threshold applied. Use English for the demo. Classifier confidence is a
+  routing score and the initial threshold of 0.80 is a configurable demo setting.
 - Tool permissions are enforced server-side. The demo reads machine status and
   searches tickets, and can propose a ticket, inspection, or quality hold.
   Approval, its workplace change, and the audit event share a SQLite transaction.

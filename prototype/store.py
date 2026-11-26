@@ -32,6 +32,7 @@ TOOLS = {
     "machine_status": ("Inspect workplace status", "read"),
     "schedule_inspection": ("Schedule a maintenance inspection", "write"),
     "place_quality_hold": ("Record a quality hold", "write"),
+    "start_machine": ("Start a simulated machine", "write"),
 }
 DEMO_COLLECTION = "MX-240 demo"
 UPLOAD_LIMIT = 10 * 1024 * 1024

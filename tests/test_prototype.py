@@ -112,6 +112,8 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(run["sources"][0]["kind"], "Procedure")
         self.assertEqual(run["status"], "answered")
         self.assertIn("FR-22B", run["claims"][0]["text"])
+        self.assertEqual(server.view_run(run, False)["claims"][0]["verification"],
+                         {"label": "supports", "confidence": 0.96, "threshold": 0.8})
         self.assertNotIn("similarity", server.view_run(run, False)["sources"][0])
         self.assertEqual(server.view_run(run, False)["sources"][0]["location"], "Page 1")
 
@@ -142,7 +144,7 @@ class PrototypeTest(unittest.TestCase):
             self.assertFalse(run["claims"])
 
     def test_approval_requires_assigned_role_and_executes_once(self):
-        run = self.run_case("Create a maintenance ticket for MX-240-A. Verify the coolant flow field.")
+        run = self.run_case("Create a maintenance ticket for MX-240-A. Record that the coolant flow field needs checking.")
         route = f"/api/demo/runs/{run['id']}/review"
         decision = {"approved": True, "note": "Confirmed asset and ticket details."}
         operator, quality, maintenance = (self.login(name) for name in ("operator", "quality", "maintenance"))
@@ -154,6 +156,11 @@ class PrototypeTest(unittest.TestCase):
         status, reviewed, _ = request("POST", route, decision, maintenance)
         self.assertEqual(status, 200)
         self.assertIn("ticket", reviewed)
+        self.assertEqual(reviewed["tickets"][0]["id"], reviewed["ticket"])
+        self.assertEqual(reviewed["workplace_change"]["change"], "Ticket opened")
+        _, board, _ = request("GET", "/api/demo/workplace", token=maintenance)
+        self.assertEqual(board["machines"][0]["tickets"], 1)
+        self.assertEqual(board["activity"][0]["run"], run["id"])
         self.assertEqual(request("POST", route, decision, maintenance)[0], 409)
         result = self.run_case("Find tickets for MX-240-A.")
         self.assertEqual(result["tickets"][0]["id"], reviewed["ticket"])
@@ -250,6 +257,27 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(run["proposal"]["summary"], "check the coolant flow field")
         self.assertTrue(any(event["stage"] == "Action handoff" for event in run["events"]))
         self.assertNotIn("workplace_change", run)
+
+    def test_start_command_changes_only_the_simulation_after_hse_approval(self):
+        question = "start the MX-240-A machine"
+        with patch.object(self.models, "chat", side_effect=AssertionError("Unexpected chat")):
+            run = self.run_case(question)
+        self.assertEqual((run["status"], run["team"], run["proposal"]["intent"]),
+                         ("review", "HSE", "start_machine"))
+        hse = self.login("hse")
+        route = f"/api/demo/runs/{run['id']}/review"
+        note = {"approved": True, "note": "Approved for the simulation."}
+        with store.database() as db:
+            self.assertEqual(workplace.snapshot(db)["machines"][0]["state"], "Stopped")
+            db.execute("UPDATE demo_machines SET quality='On hold' WHERE asset='MX-240-A'")
+        self.assertEqual(request("POST", route, note, hse)[0], 409)
+        with store.database() as db:
+            db.execute("UPDATE demo_machines SET quality='Released' WHERE asset='MX-240-A'")
+        self.assertEqual(request("POST", route, note, hse)[0], 200)
+        _, board, _ = request("GET", "/api/demo/workplace", token=hse)
+        self.assertEqual(board["machines"][0]["state"], "Running")
+        self.assertEqual(board["activity"][0]["kind"], "Simulated machine started")
+        self.assertNotEqual(self.run_case(question, "study")["proposal"]["intent"], "start_machine")
 
     def test_live_progress_persists_without_waiting_for_the_model(self):
         run = agent.new_run("operator", "Which filter was installed on MX-240-A?")

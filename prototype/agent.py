@@ -10,11 +10,20 @@ from uuid import uuid4
 from . import store, workplace
 from .ollama import ModelError
 
-INTENTS = ("question", "investigate", "safety", "unclear", *store.TOOLS)
-WRITE_TEAMS = {"schedule_inspection": "Maintenance", "place_quality_hold": "Quality"}
+INTENTS = ("question", "investigate", "safety", "unclear", *(name for name in store.TOOLS if name != "start_machine"))
+WRITE_TEAMS = {"schedule_inspection": "Maintenance", "create_ticket": "Maintenance",
+               "place_quality_hold": "Quality", "start_machine": "HSE"}
 INSPECTION_COMMAND = re.compile(
     r"(?:please\s+)?schedule (?:a )?maintenance inspection for "
     r"(?P<asset>MX-240-[AB])\s+to\s+(?P<summary>[^.!?\n]{1,240})[.!]?", re.I
+)
+TICKET_COMMAND = re.compile(
+    r"(?:please\s+)?create (?:a )?(?:maintenance )?ticket for "
+    r"(?P<asset>MX-240-[AB])(?:\.\s+|:\s*|\s+to\s+)(?P<summary>[^\n]{1,240})",
+    re.I,
+)
+START_COMMAND = re.compile(
+    r"(?:please\s+)?start (?:the )?(?P<asset>MX-240-[AB])(?: machine)?[.!]?", re.I,
 )
 GATE_REASONS = {
     "supported": "At least one passage or the combined excerpts met the support threshold.",
@@ -228,7 +237,9 @@ def verify_claims(ollama, question, claims, evidence, threshold, on_claim=None):
         )
         checks.append({"claim": claim, "input": state, **outcome})
         if outcome["label"] == "supports" and outcome["confidence"] >= threshold:
-            accepted.append({"text": statement, "source": source["id"], "quote": quote})
+            accepted.append({"text": statement, "source": source["id"], "quote": quote,
+                             "verification": {"label": outcome["label"], "confidence": outcome["confidence"],
+                                              "threshold": threshold}})
     return accepted, checks
 
 
@@ -265,14 +276,22 @@ def action_arguments(proposal, question):
     return asset, summary
 
 
-def inspection_command(question, mode):
-    if mode != "demo" or SAFETY_REQUEST.search(question):
+def explicit_action(question, mode):
+    if mode != "demo":
         return None
-    match = INSPECTION_COMMAND.fullmatch(question)
-    if match is None:
+    match = START_COMMAND.fullmatch(question)
+    if match:
+        return {"intent": "start_machine", "team": "HSE", "asset": match["asset"],
+                "summary": "Set the simulated machine state to Running.",
+                "reason": "The request explicitly asks to start a named simulated machine."}
+    if SAFETY_REQUEST.search(question):
         return None
-    return {"intent": "schedule_inspection", "team": "Maintenance", **match.groupdict(),
-            "reason": "The request explicitly schedules an inspection and names a simulated asset."}
+    for pattern, intent in ((INSPECTION_COMMAND, "schedule_inspection"), (TICKET_COMMAND, "create_ticket")):
+        match = pattern.fullmatch(question)
+        if match:
+            return {"intent": intent, "team": WRITE_TEAMS[intent], **match.groupdict(),
+                    "reason": "The request names the action, asset and details."}
+    return None
 
 
 def execute_request(run, ollama):
@@ -293,13 +312,13 @@ def run_pipeline(run, ollama):
     started = time.monotonic()
     question = run["question"]
     progress(run, "intent", "Identifying the request and who should handle it")
-    direct = inspection_command(question, run["mode"])
+    direct = explicit_action(question, run["mode"])
     if direct:
-        proposal, proposed, metrics = direct, None, {"router": "explicit inspection command"}
+        proposal, proposed, metrics = direct, None, {"router": "explicit demo command"}
     else:
         proposal, metrics = classify(question, ollama)
         proposed = dict(proposal)
-    if SAFETY_REQUEST.search(question):
+    if not direct and (SAFETY_REQUEST.search(question) or START_COMMAND.fullmatch(question)):
         proposal.update(intent="safety", team="HSE", asset="", summary="")
         metrics["policy_override"] = "Request contains a machine-operation or safety term"
     if proposal["intent"] in WRITE_TEAMS:
@@ -331,7 +350,7 @@ def run_pipeline(run, ollama):
             return finish(run, "insufficient", str(error), "missing_arguments")
         event(run, "Action handoff", "Validated the action arguments for human review",
               {"authorization": "Reviewer approval is required before the workplace can change.",
-               "evidence": "This command asks to record an action. Its arguments come from the operator request.",
+               "evidence": "The operator request identifies the action and asset. The reviewer checks the proposed change.",
                "skipped": ["Document retrieval", "Laya evidence check", "Qwen generation", "Claim verification"]})
         return handover(run, f"{team} will review the proposed workplace action.", "write_approval", team)
 
@@ -445,6 +464,7 @@ def review_run(db, run, reviewer, approved, note):
                 db.execute("INSERT INTO tickets(id,run,team,asset,summary) VALUES(?,?,?,?,?)",
                            (ticket, run["id"], run["team"], asset, summary))
                 run["ticket"] = ticket
+                run["tickets"] = [dict(db.execute("SELECT * FROM tickets WHERE id=?", (ticket,)).fetchone())]
                 result = {"ticket": ticket, "asset": asset, "summary": summary}
                 if db.execute("SELECT 1 FROM demo_machines WHERE asset=?", (asset,)).fetchone():
                     result.update(workplace.apply(db, run, intent, asset, summary))
@@ -456,7 +476,7 @@ def review_run(db, run, reviewer, approved, note):
     if approved and intent == "safety":
         message = "HSE review recorded. Follow your organization’s normal sign-off process."
     elif approved and "ticket" in run:
-        message = f"Reviewer approved the demo ticket {run['ticket']}."
+        message = f"Created demo ticket {run['ticket']}."
     elif approved and "workplace_change" in run:
         message = run["workplace_change"]["change"] + "."
     elif approved:

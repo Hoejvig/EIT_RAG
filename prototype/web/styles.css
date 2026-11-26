@@ -249,3 +249,5 @@ fieldset p { margin-bottom: 6px; font-size: .85rem; }
 }
 .machine-graphic.under-hold .machine-tower { background: linear-gradient(#d66c64 46%, #577c71 46%); }
 .machine-graphic.inspection-booked .machine-console::before { background: #f4d398; }
+
+.machine-graphic.machine-running:not(.under-hold) .machine-tower { background: linear-gradient(#66c491 46%, #577c71 46%); }

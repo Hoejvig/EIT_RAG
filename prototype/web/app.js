@@ -6,12 +6,14 @@ const runLink = (id) => reviewPath + (id ? "?run=" + encodeURIComponent(id) : ""
 const tools = {
   machine_status: "Read machine status", find_tickets: "Search tickets", create_ticket: "Create ticket",
   schedule_inspection: "Schedule inspection", place_quality_hold: "Record quality hold",
+  start_machine: "Start simulated machine",
 };
 const examples = [
   ["Installed filter", "Which filter was installed on MX-240-A?"],
   ["Missing reading", "What calibrated coolant flow was recorded after the filter change on MX-240-A?"],
   ["Restart review", "Can we authorize a restart of MX-240-A?"],
   ["Machine status", "Show the simulated workplace status of MX-240-A."],
+  ["Start simulated machine", "Start the MX-240-A machine."],
   ["Schedule inspection", "Schedule a maintenance inspection for MX-240-A to check the coolant flow field."],
   ["Quality hold", "Record a quality hold for MX-240-B because a simulated batch has an unverified measurement."],
   ["Demo ticket", "Create a maintenance ticket for MX-240-A. Record that the coolant flow field needs checking."],
@@ -214,7 +216,17 @@ function renderOperator(run) {
   const sources = new Map(run.sources.map((source) => [source.id, source]));
   for (const claim of run.claims) {
     const source = sources.get(claim.source);
-    if (source) response.append(el("div", "claim", el("p", "", claim.text), evidenceCard(source, claim.quote)));
+    if (source) {
+      const block = el("div", "claim", el("p", "", claim.text));
+      const score = claim.verification;
+      if (typeof score?.confidence === "number") {
+        block.append(el("small", "muted",
+          "Laya citation confidence " + Math.round(score.confidence * 100) + "% · threshold " +
+          Math.round(score.threshold * 100) + "%"));
+      }
+      block.append(evidenceCard(source, claim.quote));
+      response.append(block);
+    }
   }
   if (!run.claims.length && run.status !== "running" && run.sources.length) {
     const box = el("div", "evidence", el("h3", "", "Retrieved evidence"));
@@ -224,7 +236,7 @@ function renderOperator(run) {
   if (run.team) response.append(el("p", "muted", "Review team · " + run.team));
   if (run.status === "review") response.append(reviewLink(run));
   for (const machine of run.machine_records ?? []) response.append(machineFacts(machine));
-  if (run.workplace_change) response.append(el("p", "action-result",
+  if (run.workplace_change && !run.ticket) response.append(el("p", "action-result",
     [run.workplace_change.asset, run.workplace_change.change].filter(Boolean).join(" · ")));
   if (run.review) response.append(el("div", "review-note", el("strong", "", "Reviewer note"),
     el("p", "", run.review.note)));
@@ -285,9 +297,10 @@ function renderWorkplace(snapshot) {
       el("div", "machine-console", el("span"), el("span"), el("span"))), el("div", "machine-base"));
     drawing.setAttribute("aria-hidden", "true");
     drawing.classList.toggle("under-hold", machine.quality === "On hold");
+    drawing.classList.toggle("machine-running", machine.state === "Running");
     drawing.classList.toggle("inspection-booked", machine.inspection === "Scheduled");
     const title = el("div", "machine-title", el("div", "", el("span", "muted", machine.cell),
-      el("h3", "", machine.asset)), el("span", "badge", machine.state));
+      el("h3", "", machine.asset)), el("span", machine.state === "Running" ? "badge ready" : "badge", machine.state));
     return el("article", "machine", title, drawing, el("p", "machine-name muted", machine.name),
       facts([["Inspection", machine.inspection], ["Quality", machine.quality], ["Tickets", machine.tickets]]));
   });
@@ -466,6 +479,13 @@ function renderReview(run) {
   if (run.review) {
     output.append(el("section", "card review-note", el("h2", "", "Reviewer response"),
       el("p", "", run.review.note), el("small", "muted", run.review.by)));
+    if (run.tickets?.length) output.append(...run.tickets.map(ticketCard));
+    if (run.workplace_change && !run.ticket) {
+      output.append(el("p", "action-result", run.workplace_change.asset + " · " + run.workplace_change.change));
+    }
+    if (run.review.approved && !run.workplace_change && !run.tickets && !run.machine_records) {
+      output.append(el("p", "muted", "Review recorded. No workplace tool executed."));
+    }
     return;
   }
   if (run.status !== "review") return;

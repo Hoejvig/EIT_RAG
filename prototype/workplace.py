@@ -30,6 +30,11 @@ def apply(db, run, intent, asset, summary):
     elif intent == "place_quality_hold":
         db.execute("UPDATE demo_machines SET quality='On hold' WHERE asset=?", (asset,))
         kind = "Quality hold recorded"
+    elif intent == "start_machine":
+        if machine["quality"] == "On hold":
+            raise ValueError("This simulated machine has a quality hold. The start action was not applied.")
+        db.execute("UPDATE demo_machines SET state='Running' WHERE asset=?", (asset,))
+        kind = "Simulated machine started"
     else:
         kind = "Ticket opened"
     db.execute("INSERT INTO demo_activity(run,asset,kind,note) VALUES(?,?,?,?)",
