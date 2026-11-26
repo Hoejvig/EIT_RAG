@@ -427,6 +427,7 @@ function traceStage(step, index) {
       details.threshold_metric === "support_probability" ? "Required support probability" : "Threshold"));
   }
   if (step.stage === "Qwen generation") {
+    if (details.retry_reason) body.append(el("p", "trace-explanation", details.retry_reason));
     for (const claim of Array.isArray(details.draft?.claims) ? details.draft.claims : []) {
       if (typeof claim?.text === "string") body.append(el("p", "decision-input", claim.text));
     }

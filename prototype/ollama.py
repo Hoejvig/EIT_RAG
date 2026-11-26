@@ -11,6 +11,10 @@ class ModelError(RuntimeError):
     pass
 
 
+class StructuredOutputError(ModelError):
+    pass
+
+
 class Ollama:
     def __init__(self):
         self.base = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -30,6 +34,8 @@ class Ollama:
                 return json.load(response)
         except HTTPError as error:
             raise ModelError(f"Ollama {path} returned HTTP {error.code}. Check model availability and Ollama version.") from error
+        except TimeoutError as error:
+            raise ModelError(f"Ollama {path} timed out after {timeout} seconds.") from error
         except (URLError, OSError, ValueError) as error:
             raise ModelError(f"Ollama {path} unavailable or returned an invalid response.") from error
 
@@ -66,13 +72,14 @@ class Ollama:
             if not isinstance(value, dict):
                 raise ValueError("Expected an object")
         except (KeyError, TypeError, ValueError) as error:
-            raise ModelError("Qwen did not return the required structured response.") from error
+            raise StructuredOutputError("Qwen did not return the required structured response.") from error
         metrics = {
             "model": self.generator,
             "thinking_requested": think,
             "thinking_returned": bool(response["message"].get("thinking")),
             "input_tokens": response.get("prompt_eval_count"),
             "output_tokens": response.get("eval_count"),
+            "done_reason": response.get("done_reason"),
         }
         for field in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration"):
             duration = response.get(field)

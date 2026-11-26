@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from prototype import agent, retrieval, server, store, workplace
-from prototype.ollama import ModelError, Ollama
+from prototype.ollama import ModelError, Ollama, StructuredOutputError
 
 
 class ScriptedOllama:
@@ -202,6 +202,36 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(run["status"], "review")
         self.assertEqual(run["events"][-1]["details"]["rule"], "conflicting_evidence")
         self.assertFalse(any(event["stage"] == "Qwen generation" for event in run["events"]))
+
+    def test_draft_keeps_passage_that_laya_scored_insufficient(self):
+        decide = self.models.decide
+        chat = self.models.chat
+
+        def misclassify(state, instructions, criteria):
+            if criteria is agent.EVIDENCE_LABELS:
+                return {"label": "insufficient" if "FR-22B" in state else "supports",
+                        "confidence": 0.25, "input_tokens": 130,
+                        "probabilities": ({"supports": 0.22, "insufficient": 0.65, "conflicting": 0.13}
+                                          if "FR-22B" in state else
+                                          {"supports": 0.65, "insufficient": 0.22, "conflicting": 0.13})}
+            return decide(state, instructions, criteria)
+
+        drafts = []
+
+        def draft(system, state, schema, *, think=True, tokens=4096):
+            if schema is agent.ANSWER_SCHEMA:
+                drafts.append((think, tokens))
+                self.assertTrue(any("FR-22B" in source["text"] for source in state["evidence"]))
+                if think:
+                    raise StructuredOutputError("Incomplete structured draft")
+            return chat(system, state, schema, think=think, tokens=tokens)
+
+        with patch.object(self.models, "decide", side_effect=misclassify), \
+             patch.object(self.models, "chat", side_effect=draft):
+            run = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual(drafts, [(True, 512), (False, 384)])
+        self.assertEqual(run["status"], "answered")
+        self.assertIn("FR-22B", run["claims"][0]["text"])
 
     def test_hybrid_retrieval_of_bundled_work_order(self):
         store.initialize()
