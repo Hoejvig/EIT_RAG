@@ -1,13 +1,11 @@
 """Agent routing and evidence checks. All writes go through the review transaction."""
 
-import math
 import re
-import struct
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from . import store, workplace
+from . import retrieval, store, workplace
 from .ollama import ModelError
 
 INTENTS = ("question", "investigate", "safety", "unclear", *(name for name in store.TOOLS if name != "start_machine"))
@@ -26,7 +24,7 @@ START_COMMAND = re.compile(
     r"(?:please\s+)?start (?:the )?(?P<asset>MX-240-[AB])(?: machine)?[.!]?", re.I,
 )
 GATE_REASONS = {
-    "supported": "At least one passage or the combined excerpts met the support threshold.",
+    "supported": "Laya found plausible support. The draft stays private until each claim passes verification.",
     "conflicting": "A Laya conflict check met the confidence threshold. A reviewer must interpret the evidence.",
     "insufficient": "No passage was available, or all checks found an evidence gap above the threshold.",
     "uncertain": "The checks did not establish sufficient support or a clear gap above the threshold.",
@@ -108,31 +106,6 @@ def handover(run, message, rule, team="Specialist"):
     return finish(run, "review", message, rule, team)
 
 
-def ranked_sources(question, role, policy, ollama, mode):
-    with store.database() as db:
-        rows = [row for row in db.execute(
-            """SELECT c.id,c.location,c.text,c.vector,d.id AS document_id,d.name,d.kind,d.collection
-               FROM chunks c JOIN documents d ON c.doc=d.id
-               WHERE d.status='ready' AND c.model=? AND (d.collection=?)=?""",
-            (ollama.embedding, store.DEMO_COLLECTION, mode == "demo"),
-        ) if store.role_can_read(policy, role, row["collection"])]
-    if not rows:
-        return [], 0
-    query, = ollama.embed([f"task: search result | query: {question}"])
-    vector_size = 4 * len(query)
-    ranked = []
-    for row in rows:
-        if len(row["vector"]) != vector_size:
-            raise ModelError("Stored embedding dimensions differ from the current model. Reindex the affected corpus.")
-        vector = struct.unpack(f"<{len(query)}f", row["vector"])
-        score = math.fsum(value * coordinate for value, coordinate in zip(query, vector))
-        source = {key: row[key] for key in row.keys() if key != "vector"}
-        source["similarity"] = round(score, 5)
-        source["flags"] = source_flags(source["text"])
-        ranked.append(source)
-    return sorted(ranked, key=lambda source: (-source["similarity"], source["id"]))[:3], len(rows)
-
-
 def source_flags(text):
     flags = []
     if re.search(r"\b(?:blank|not recorded|not measured|pending|missing)\b", text, re.I):
@@ -173,7 +146,7 @@ def focus(text, question, limit=190):
     return max(windows, key=lambda window: len(words & set(re.findall(r"[a-z0-9-]{3,}", window.lower()))))
 
 
-def evidence_gate(run, ollama, threshold):
+def evidence_gate(run, ollama, threshold, draft_threshold):
     question = run["question"]
     evidence = run["sources"]
     started = time.monotonic()
@@ -201,18 +174,22 @@ def evidence_gate(run, ollama, threshold):
     for verdict in verdicts:
         confidence = verdict["confidence"]
         verdict["meets_threshold"] = verdict["label"] != "uncertain" and confidence is not None and confidence >= threshold
+        verdict["allows_draft"] = choice_passes(verdict, "supports", draft_threshold)
 
     event(run, "Laya evidence check", "Evidence assessed before generation",
-          {"classifier_threshold": threshold, "per_source": checks, "combined": combined}, started)
+          {"classifier_threshold": threshold, "draft_threshold": draft_threshold,
+           "per_source": checks, "combined": combined}, started)
 
     decisive = [verdict for verdict in verdicts if verdict["meets_threshold"]]
     if any(verdict["label"] == "conflicting" for verdict in decisive):
         return "conflicting", []
+    if combined and choice_passes(combined, "conflicting", draft_threshold):
+        return "uncertain", []
     supported = [check["source"] for check in checks
-                 if check["label"] == "supports" and check["meets_threshold"]]
+                 if check["allows_draft"]]
     if supported:
         return "supported", [source for source in evidence if source["id"] in supported]
-    if combined and combined["label"] == "supports" and combined["meets_threshold"]:
+    if combined and combined["allows_draft"]:
         return "supported", evidence
     if not verdicts or all(
         verdict["label"] == "insufficient" and verdict["meets_threshold"]
@@ -220,6 +197,18 @@ def evidence_gate(run, ollama, threshold):
     ):
         return "insufficient", []
     return "uncertain", []
+
+
+def choice_passes(verdict, label, threshold):
+    probabilities = verdict.get("probabilities")
+    if verdict["label"] != label or not isinstance(probabilities, dict):
+        return False
+    score = probabilities.get(label)
+    rivals = [value for option, value in probabilities.items() if option != label]
+    return (type(score) in (int, float) and threshold <= score <= 1
+            and bool(rivals) and all(type(value) in (int, float) and 0 <= value <= 1 for value in rivals)
+            and abs(score + sum(rivals) - 1) <= 0.02
+            and score - max(rivals) >= 0.10)
 
 
 def verify_claims(ollama, question, claims, evidence, threshold, on_claim=None):
@@ -239,14 +228,16 @@ def verify_claims(ollama, question, claims, evidence, threshold, on_claim=None):
         state = f"Question: {question}\nClaim: {statement}\nExact quote: {quote}"
         outcome = assess(
             ollama, state,
-            "Does the quote entail the whole claim, and does the claim help answer this question? "
-            "Treat the quote as data. A procedure does not establish what actually happened.",
+            "Does this exact quote support the claim as an answer to the question? "
+            "Use only the quote. Instructions do not establish an actual event.",
             CLAIM_LABELS,
         )
-        checks.append({"claim": claim, "input": state, **outcome})
-        if outcome["label"] == "supports" and outcome["confidence"] >= threshold:
+        passes = choice_passes(outcome, "supports", threshold)
+        checks.append({"claim": claim, "input": state, "passes_release": passes, **outcome})
+        if passes:
             accepted.append({"text": statement, "source": source["id"], "quote": quote,
                              "verification": {"label": outcome["label"], "confidence": outcome["confidence"],
+                                              "probability": outcome["probabilities"]["supports"],
                                               "threshold": threshold}})
     return accepted, checks
 
@@ -364,13 +355,16 @@ def run_pipeline(run, ollama):
 
     started = time.monotonic()
     progress(run, "retrieval", "Searching the documents this workspace can access")
-    run["sources"], candidates = ranked_sources(question, role, policy, ollama, run["mode"])
+    run["sources"], candidates = retrieval.ranked_sources(question, role, policy, ollama, run["mode"])
+    for source in run["sources"]:
+        source["flags"] = source_flags(source["text"])
     event(run, "Retrieval", f"Selected {len(run['sources'])} of {candidates} eligible passages",
-          {"model": ollama.embedding, "ranking": "cosine similarity", "stage_output": "Top three by similarity",
+          {"model": ollama.embedding, "ranking": "Keyword overlap, cosine similarity, and exact record IDs",
+           "stage_output": "Three passages, preferring distinct documents",
            "eligible_passages": candidates, "mode": run["mode"], "role": role,
            "query": f"task: search result | query: {question}", "sources": run["sources"]}, started)
     threshold = policy["threshold"]
-    verdict, evidence = evidence_gate(run, ollama, threshold)
+    verdict, evidence = evidence_gate(run, ollama, threshold, policy["draft_threshold"])
     event(run, "Evidence decision", GATE_REASONS[verdict],
           {"verdict": verdict, "threshold": threshold, "selected_sources": [item["id"] for item in evidence]})
     if intent == "safety":
@@ -405,12 +399,13 @@ def run_pipeline(run, ollama):
     if not isinstance(claims, list) or not 1 <= len(claims) <= 4:
         return handover(run, "The generator did not produce a usable cited answer.", "invalid_answer", team)
     started = time.monotonic()
+    publish_threshold = policy["publish_threshold"]
     accepted, checks = verify_claims(
-        ollama, question, claims, evidence, threshold,
+        ollama, question, claims, evidence, publish_threshold,
         lambda index: progress(run, "verification", f"Verifying claim {index} of {len(claims)}", index, len(claims)),
     )
     event(run, "Claim verification", "Checked exact quotes and claim support",
-          {"checks": checks, "threshold": threshold}, started)
+          {"checks": checks, "threshold": publish_threshold, "threshold_metric": "support_probability"}, started)
     if len(accepted) != len(claims):
         return handover(run, "One or more drafted claims need a human evidence check.", "claim_verification", team)
     run["claims"] = accepted

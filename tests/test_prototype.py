@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from prototype import agent, server, store, workplace
+from prototype import agent, retrieval, server, store, workplace
 from prototype.ollama import ModelError, Ollama
 
 
@@ -34,7 +34,10 @@ class ScriptedOllama:
             label = "supports"
         else:
             label = "insufficient"
-        return {"label": label, "confidence": 0.96, "input_tokens": 150, "model": "scripted-laya"}
+        probabilities = {option: 0.02 / (len(criteria) - 1) for option in criteria}
+        probabilities[label] = 0.98
+        return {"label": label, "confidence": 0.96, "probabilities": probabilities,
+                "input_tokens": 150, "model": "scripted-laya"}
 
     def chat(self, system, state, schema, *, think=True, tokens=4096):
         if "request" in state:
@@ -113,7 +116,7 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(run["status"], "answered")
         self.assertIn("FR-22B", run["claims"][0]["text"])
         self.assertEqual(server.view_run(run, False)["claims"][0]["verification"],
-                         {"label": "supports", "confidence": 0.96, "threshold": 0.8})
+                         {"label": "supports", "confidence": 0.96, "probability": 0.98, "threshold": 0.8})
         self.assertNotIn("similarity", server.view_run(run, False)["sources"][0])
         self.assertEqual(server.view_run(run, False)["sources"][0]["location"], "Page 1")
 
@@ -148,6 +151,81 @@ class PrototypeTest(unittest.TestCase):
                 self.assertEqual(run["status"], "review")
                 self.assertEqual(run["events"][-1]["details"]["rule"], rule)
                 self.assertFalse(run["claims"])
+
+    def test_plausible_evidence_allows_draft_but_weak_claim_stays_private(self):
+        decide = self.models.decide
+
+        claim_probability = 0.72
+
+        def score_evidence(state, instructions, criteria):
+            result = decide(state, instructions, criteria)
+            if result["label"] == "supports":
+                result["confidence"] = 0.222
+                if "Claim:" in state:
+                    result["probabilities"] = {"supports": claim_probability, "unsupported": 1 - claim_probability}
+                else:
+                    result["probabilities"] = {"supports": 0.61, "insufficient": 0.28, "conflicting": 0.11}
+            return result
+
+        with patch.object(self.models, "decide", side_effect=score_evidence):
+            run = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual(run["events"][-1]["details"]["rule"], "claim_verification")
+        self.assertFalse(run["claims"])
+        operator = self.login("operator")
+        _, view, _ = request("GET", f"/api/demo/runs/{run['id']}", token=operator)
+        draft = next(event["details"] for event in view["events"] if event["stage"] == "Qwen generation")
+        verification = next(event["details"] for event in view["events"] if event["stage"] == "Claim verification")
+        self.assertNotIn("draft", draft)
+        self.assertNotIn("claim", verification["checks"][0])
+        self.assertNotIn("input", verification["checks"][0])
+        claim_probability = 0.91
+        with patch.object(self.models, "decide", side_effect=score_evidence):
+            verified = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual(verified["status"], "answered")
+        self.assertIn("FR-22B", verified["claims"][0]["text"])
+        self.assertEqual(verified["claims"][0]["verification"]["probability"], 0.91)
+
+    def test_combined_check_stops_incompatible_work_orders(self):
+        competing = store.enqueue("work-order-correction.csv", "Work order", store.DEMO_COLLECTION,
+                                  b"asset,installed\nMX-240-A,FR-99Z installed as temporary replacement.\n")
+        store.index_document(competing["id"], self.models)
+        original = self.models.decide
+
+        def compare(state, instructions, criteria):
+            if "FR-99Z" in state and state.count("Work order:") == 2:
+                return {"label": "conflicting", "confidence": 0.93, "input_tokens": 120,
+                        "probabilities": {"supports": 0.02, "insufficient": 0.01, "conflicting": 0.97}}
+            return original(state, instructions, criteria)
+
+        with patch.object(self.models, "decide", side_effect=compare):
+            run = self.run_case("Which filter was installed on MX-240-A?")
+        self.assertEqual(run["status"], "review")
+        self.assertEqual(run["events"][-1]["details"]["rule"], "conflicting_evidence")
+        self.assertFalse(any(event["stage"] == "Qwen generation" for event in run["events"]))
+
+    def test_hybrid_retrieval_of_bundled_work_order(self):
+        store.initialize()
+
+        def biased_embeddings(texts):
+            return [[1, 0] if text.startswith(("task:", "title: D1_", "title: D2_"))
+                    else [0.73, 0.683] if text.startswith("title: D3_")
+                    else [0, 1] for text in texts]
+
+        with patch.object(self.models, "embed", side_effect=biased_embeddings):
+            with store.database() as db:
+                pending = [row["id"] for row in db.execute("SELECT id FROM documents")]
+                policy = store.settings(db)
+            for doc in pending:
+                store.index_document(doc, self.models)
+            for question in ("Which filter was installed on MX-240-A?",
+                             "According to WO-2026-1048, which filter was installed on MX-240-A?"):
+                matches, _ = retrieval.ranked_sources(question, "operator", policy, self.models, "demo")
+                self.assertTrue(any(source["name"].startswith("D3_") and
+                                    "FR-22B" in source["text"] for source in matches), matches)
+                if "according" in question.casefold():
+                    self.assertIn("wo-2026-1048", matches[0]["exact_record_ids"])
+                else:
+                    self.assertEqual(len({source["document_id"] for source in matches}), 3)
 
     def test_unsupported_claim_and_exact_quote(self):
         with patch.object(self.models, "decide", return_value={

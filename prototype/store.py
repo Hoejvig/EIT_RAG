@@ -224,6 +224,8 @@ def index_document(db_id, ollama):
 def settings(db):
     defaults = {
         "threshold": 0.8,
+        "draft_threshold": 0.5,
+        "publish_threshold": 0.8,
         "collections": {DEMO_COLLECTION: list(ROLES)},
         "tools": {name: {"enabled": True, "roles": list(ROLES), "approval": mode == "write"}
                   for name, (_, mode) in TOOLS.items()},

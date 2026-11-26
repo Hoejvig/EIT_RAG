@@ -116,14 +116,20 @@ citation-verification stages when Laya finds sufficient evidence.
 - Qwen uses thinking mode for cited answers and a short structured response for
   intent routing. The trace logs the proposals, backend decisions, and reported
   model loading and generation times.
-- The retrieval service carries over page-local overlapping chunks and SQLite
-  cosine ranking. It indexes original demo files and uploads with Ollama's
-  EmbeddingGemma 2. The CLI index below remains a separate database.
+- Retrieval ranks accessible chunks by embedding similarity and weighted term
+  overlap. It boosts explicitly named record IDs and prefers a shortlist of
+  distinct documents. The existing Ollama EmbeddingGemma 2 index needs no rebuild
+  for this change. The CLI index below remains a separate database.
 - Laya uses Ollama's English typed decision API. Short passages are checked
   individually, with a combined excerpt check and exact-quote verification for
-  generated claims. Each verified claim shows Laya's citation confidence and
-  the threshold applied. Use English for the demo. Classifier confidence is a
-  routing score and the initial threshold of 0.80 is a configurable demo setting.
+  generated claims. Plausible evidence can trigger a private draft. The answer
+  is released only after each exact quote and its support check pass. The trace
+  shows Laya's label probabilities and classifier confidence.
+- The admin defaults use 0.50 support probability for drafting, 0.80 for release,
+  and 0.80 classifier confidence for decisive conflicts or evidence gaps.
+  Draft and release decisions also require the selected label to lead the
+  next choice by 0.10. These are initial demo settings. Measure them against
+  labeled examples from the study before treating them as calibrated.
 - Tool permissions are enforced server-side. The demo reads machine status and
   searches tickets, and can propose a ticket, inspection, or quality hold.
   Approval, its workplace change, and the audit event share a SQLite transaction.

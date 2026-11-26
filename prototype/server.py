@@ -80,8 +80,20 @@ def can_view(db, run, username):
     return all(store.role_can_read(policy, role, item["collection"]) for item in run["sources"])
 
 
-def view_run(run, technical):
+def view_run(run, technical, reveal_draft=True):
     if technical:
+        if not reveal_draft:
+            events = []
+            for event in run["events"]:
+                details = event["details"]
+                if event["stage"] == "Qwen generation":
+                    details = {key: value for key, value in details.items() if key != "draft"}
+                elif event["stage"] == "Claim verification":
+                    checks = [{key: value for key, value in check.items() if key not in ("claim", "input")}
+                              for check in details["checks"]]
+                    details = {**details, "checks": checks}
+                events.append({**event, "details": details})
+            return {**run, "events": events}
         return run
     hidden = {"events", "proposal", "owner"}
     result = {key: value for key, value in run.items() if key not in hidden}
@@ -107,9 +119,13 @@ def health(mode="study"):
 def validate_policy(value):
     if not isinstance(value, dict):
         raise ValueError("Expected a policy object.")
-    threshold = value.get("threshold")
-    if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
-        raise ValueError("The classifier threshold must be between 0 and 1.")
+    thresholds = {key: value.get(key, default) for key, default in (
+        ("threshold", None), ("draft_threshold", 0.5), ("publish_threshold", 0.8)
+    )}
+    if any(type(score) not in (int, float) or not 0 <= score <= 1 for score in thresholds.values()):
+        raise ValueError("Thresholds must be between 0 and 1.")
+    if thresholds["draft_threshold"] > thresholds["publish_threshold"]:
+        raise ValueError("The final verification threshold must be at least the draft threshold.")
 
     def roles(items):
         if not isinstance(items, list) or any(role not in store.ROLES for role in items):
@@ -133,7 +149,7 @@ def validate_policy(value):
             raise ValueError("Tool settings require enabled and approval flags.")
         tools[name] = {"enabled": option["enabled"], "roles": roles(option.get("roles")),
                        "approval": store.TOOLS[name][1] == "write" or option["approval"]}
-    return {"threshold": threshold, "collections": collections, "tools": tools}
+    return {**thresholds, "collections": collections, "tools": tools}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -339,7 +355,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(409, str(error)) from error
             elif self.command != "GET":
                 raise APIError(405, "Use GET to view a request.")
-        return self.json_response(view_run(run, role != "operator" or mode == "demo"))
+        return self.json_response(view_run(run, role != "operator" or mode == "demo",
+                                           reveal_draft=role != "operator"))
 
     def policy(self):
         with store.database() as db:

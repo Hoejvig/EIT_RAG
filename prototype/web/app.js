@@ -221,8 +221,11 @@ function renderOperator(run) {
       const score = claim.verification;
       if (typeof score?.confidence === "number") {
         block.append(el("small", "muted",
-          "Laya citation confidence " + Math.round(score.confidence * 100) + "% · threshold " +
-          Math.round(score.threshold * 100) + "%"));
+          typeof score.probability === "number"
+            ? "Laya citation support " + Math.round(score.probability * 100) + "% · required " +
+              Math.round(score.threshold * 100) + "%"
+            : "Laya citation confidence " + Math.round(score.confidence * 100) + "% · threshold " +
+              Math.round(score.threshold * 100) + "%"));
       }
       block.append(evidenceCard(source, claim.quote));
       response.append(block);
@@ -315,9 +318,9 @@ const explanations = {
   Intent: "Explicit inspection commands can be matched directly. Other requests use Qwen to propose an intent and review team. The backend applies safety and tool-team rules.",
   "Tool policy": "The backend checks workspace, role, tool enablement and approval before allowing tool execution.",
   "Action handoff": "The reviewer receives the requested asset and action. Document retrieval, drafting and citation checks apply to factual answers.",
-  Retrieval: "The query embedding is compared only to indexed passages the role can read in this workspace. Similarity ranks results.",
+  Retrieval: "Cosine similarity, keyword overlap, and exact record IDs rank accessible passages. The shortlist prefers distinct documents.",
   "Laya evidence check": "Laya classifies each passage and can check a combined excerpt. Scores measure classifier confidence.",
-  "Evidence decision": "The backend checks support and conflicts against the configured threshold before choosing evidence for generation or sending the request to review.",
+  "Evidence decision": "A lower support threshold allows a private draft. Confirmed conflicts go to review, and each draft claim must pass the final citation gate before release.",
   "Qwen generation": "Qwen drafts claims with a source ID and exact quote for each one.",
   "Claim verification": "The backend locates each quote in its source. Laya checks whether the quote supports the claim and answers the question.",
   Decision: "The backend applies the final gate. A review case carries the proposed route and the evidence collected so far.",
@@ -326,13 +329,15 @@ const explanations = {
   "Model error": "The model response failed validation or the model service was unavailable.",
 };
 
-function decisionRow(name, decision, threshold) {
+function decisionRow(name, decision, threshold, thresholdLabel = "Threshold") {
   const score = decision.confidence == null ? "No score" : decision.confidence.toFixed(3);
   return el("details", "decision-row",
     el("summary", "", el("span", "", name), el("strong", "", decision.label),
       el("span", "muted", score)),
-    facts([["Threshold", threshold], ["Gate", decision.meets_threshold == null ? "" :
+    facts([[thresholdLabel, threshold], ["Gate", decision.meets_threshold == null ? "" :
       decision.meets_threshold ? "Meets threshold" : "Below threshold or no score"],
+      ["Private draft", decision.allows_draft == null ? "" : decision.allows_draft ? "Eligible" : "Below support requirement"],
+      ["Release", decision.passes_release == null ? "" : decision.passes_release ? "Passed" : "Needs review"],
       ["Input tokens", decision.input_tokens], ["Reason", decision.reason]]),
     decision.input ? el("p", "decision-input", decision.input) : "",
     decision.excerpts ? el("p", "decision-input", decision.excerpts) : "",
@@ -418,7 +423,8 @@ function traceStage(step, index) {
     if (timing.length) body.append(facts(timing.map(([name, value]) => [name, value.toLocaleString() + " ms"])));
   }
   if (step.stage === "Claim verification") {
-    for (const check of details.checks) body.append(decisionRow(check.claim?.text ?? "Draft claim", check, details.threshold));
+    for (const check of details.checks) body.append(decisionRow(check.claim?.text ?? "Draft claim", check, details.threshold,
+      details.threshold_metric === "support_probability" ? "Required support probability" : "Threshold"));
   }
   if (step.stage === "Qwen generation") {
     for (const claim of Array.isArray(details.draft?.claims) ? details.draft.claims : []) {
@@ -429,14 +435,16 @@ function traceStage(step, index) {
     body.append(facts([["Model", details.model], ["Eligible passages", details.eligible_passages],
       ["Query", details.query], ["Ranking", details.ranking]]));
     for (const source of step.details.sources) {
-      body.append(el("div", "score-row", el("span", "", "Cosine similarity " + source.similarity.toFixed(3)),
-        evidenceCard(source)));
+      body.append(el("div", "score-row",
+        facts([["Cosine similarity", source.similarity.toFixed(3)], ["Keyword score", source.keyword_score],
+          ["Rank score", source.rank_score], ["Matched terms", source.matched_terms?.join(", ")],
+          ["Exact record IDs", source.exact_record_ids?.join(", ")]]), evidenceCard(source)));
     }
   }
   if (step.stage === "Laya evidence check") {
     const decisions = [...step.details.per_source];
     if (step.details.combined) decisions.push(step.details.combined);
-    const list = el("div", "checks");
+    const list = el("div", "checks", facts([["Private draft support probability", details.draft_threshold]]));
     for (const decision of decisions) {
       const name = step.details.per_source.includes(decision) ? "Passage " + (decisions.indexOf(decision) + 1) : "Combined";
       list.append(decisionRow(name, decision, step.details.classifier_threshold));
@@ -672,14 +680,20 @@ async function loadPolicy() {
   const [{policy, roles, tools}, {documents}] = await Promise.all([api("/admin/policy"), api("/admin/documents")]);
   if (state.user !== user || state.view !== "admin") return;
   policy.collections = Object.assign(Object.create(null), policy.collections);
-  const threshold = el("input", "");
-  threshold.type = "number";
-  threshold.min = "0";
-  threshold.max = "1";
-  threshold.step = "0.01";
-  threshold.required = true;
-  threshold.value = String(policy.threshold);
-  const thresholdField = el("label", "threshold", "Laya confidence threshold", threshold);
+  const thresholdFields = [
+    ["threshold", "Laya conflict and evidence-gap confidence"],
+    ["draft_threshold", "Minimum support probability for a private draft"],
+    ["publish_threshold", "Minimum support probability to release a claim"],
+  ].map(([key, title]) => {
+    const input = el("input", "");
+    input.type = "number";
+    input.min = "0";
+    input.max = "1";
+    input.step = "0.01";
+    input.required = true;
+    input.value = String(policy[key]);
+    return {key, input, label: el("label", "threshold", title, input)};
+  });
   const toolSection = el("fieldset", "",
     el("legend", "", "Tools"), el("p", "muted", "Write tools always require approval."));
   for (const [name, [title, mode]] of Object.entries(tools)) {
@@ -700,11 +714,11 @@ async function loadPolicy() {
         policy.collections[name] = toggleRole(policy.collections[name], role, checked);
       }, true)));
   }
-  $("#policy-fields").replaceChildren(thresholdField, ...(demo ? [toolSection] : []), collectionSection);
+  $("#policy-fields").replaceChildren(...thresholdFields.map((field) => field.label), ...(demo ? [toolSection] : []), collectionSection);
   $("#policy-form").onsubmit = async (event) => {
     event.preventDefault();
     try {
-      policy.threshold = Number(threshold.value);
+      for (const field of thresholdFields) policy[field.key] = Number(field.input.value);
       await api("/admin/policy", {method: "POST", body: policy});
       $("#policy-status").textContent = "Policy saved.";
     } catch (error) { showError(error); }
