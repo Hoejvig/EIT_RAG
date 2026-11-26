@@ -38,6 +38,28 @@ For an NVIDIA host with Docker GPU support:
 docker compose -f compose.yaml -f compose.gpu.yaml up --build
 ```
 
+### Try the 8-bit Laya verifier
+
+The starter uses Ollama's registry build of Laya (BF16). The ggml-org
+[Laya GGUF repository](https://huggingface.co/ggml-org/Laya-GGUF) publishes a
+449 MB Q8_0 build. To try it with the same decision API, set
+`VERIFIER_MODEL=hf.co/ggml-org/Laya-GGUF:Q8_0` in `.env` or run:
+
+```sh
+env VERIFIER_MODEL=hf.co/ggml-org/Laya-GGUF:Q8_0 docker compose up --build
+```
+
+Add the same GPU Compose files as above if you use the NVIDIA setup. After the
+download, check a decision inside the app container:
+
+```sh
+docker compose exec app python -c 'from prototype.ollama import Ollama; print(Ollama().decide("The filter is installed.", "What is the state of the filter?", {"installed": "The filter is installed.", "removed": "The filter has been removed."}))'
+```
+
+A successful response contains a label and confidence. If your Ollama build
+rejects the decision request, use `VERIFIER_MODEL=laya:421m-english-bf16`.
+Changing the verifier does not require re-indexing documents.
+
 | Account | Demo password | Access |
 | --- | --- | --- |
 | `operator` | `demo-operator` | Operator view and own requests |
