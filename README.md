@@ -20,7 +20,7 @@ A local industrial assistant prototype developed for the Experts in Teams course
 ## Start the prototype
 
 ```sh
-git clone --branch feature/storkmind-verification-prototype https://github.com/Hoejvig/EIT_RAG.git
+git clone https://github.com/Hoejvig/EIT_RAG.git
 cd EIT_RAG
 docker compose up --build
 ```
