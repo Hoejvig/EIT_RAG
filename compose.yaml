@@ -1,0 +1,67 @@
+x-model-environment: &model-environment
+  GENERATOR_MODEL: ${GENERATOR_MODEL:-qwen3.5:4b-q4_K_M}
+  VERIFIER_MODEL: ${VERIFIER_MODEL:-laya:421m-english-bf16}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma-2:270m-q8_0-text}
+
+services:
+  app:
+    build: .
+    image: eit-rag-prototype:local
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      <<: *model-environment
+      DEMO_OPERATOR_PASSWORD: ${DEMO_OPERATOR_PASSWORD:-demo-operator}
+      DEMO_MAINTENANCE_PASSWORD: ${DEMO_MAINTENANCE_PASSWORD:-demo-maintenance}
+      DEMO_QUALITY_PASSWORD: ${DEMO_QUALITY_PASSWORD:-demo-quality}
+      DEMO_HSE_PASSWORD: ${DEMO_HSE_PASSWORD:-demo-hse}
+      DEMO_SPECIALIST_PASSWORD: ${DEMO_SPECIALIST_PASSWORD:-demo-specialist}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-demo-admin}
+    ports:
+      - "127.0.0.1:${EIT_RAG_PORT:-8080}:8080"
+    volumes:
+      - app-data:/var/lib/eit-rag
+    depends_on:
+      - ollama
+      - models
+
+  ollama:
+    image: &ollama-image ollama/ollama:${OLLAMA_VERSION:-0.40.15}
+    volumes:
+      - ollama-data:/root/.ollama
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+
+  models:
+    image: *ollama-image
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        failed=0
+        for model in "$$GENERATOR_MODEL" "$$VERIFIER_MODEL" "$$EMBEDDING_MODEL"; do
+          if ollama show "$$model" >/dev/null 2>&1; then
+            echo "Model already installed: $$model"
+            continue
+          fi
+          echo "Pulling $$model"
+          if ! ollama pull "$$model"; then
+            echo "Model pull failed: $$model" >&2
+            failed=1
+          fi
+        done
+        exit "$$failed"
+    environment:
+      <<: *model-environment
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  app-data:
+  ollama-data:
